@@ -1,10 +1,11 @@
 # ExcelScry
 
-A fast desktop viewer for Excel workbooks and OpenDocument spreadsheets, built
-with Rust and Tauri 2. It renders sheets in a virtualised grid, exports any open
-workbook to **ODS**, and ships as both a **portable executable** and an **NSIS
-installer** that adds a *Scry Excel File* entry to the Windows context menu and
-registers ExcelScry with Windows' Default Apps list.
+A fast desktop viewer for Excel workbooks and OpenDocument spreadsheets, and an
+editor for delimited text files, built with Rust and Tauri 2. It renders sheets
+in a virtualised grid, exports any open workbook to **ODS**, and ships as both a
+**portable executable** and an **NSIS installer** that adds a *Scry Excel File*
+entry to the Windows context menu and registers ExcelScry with Windows' Default
+Apps list.
 
 ![ExcelScry viewing a workbook](docs/screenshot.png)
 
@@ -41,8 +42,9 @@ registers ExcelScry with Windows' Default Apps list.
   the choice, and Auto puts the guess back. A choice is
   remembered for the file it was made for, so the weekly export that arrives
   semicolon-separated is opened that way next week without touching the bar;
-  editing or replacing the file drops it, because a new export at the same path
-  should be read by its own bytes. Choosing Auto forgets it again. The first
+  replacing or editing the file outside ExcelScry drops it, because a new
+  export at the same path should be read by its own bytes, while saving an edit
+  here keeps the choice with the file. Choosing Auto forgets it again. The first
   record stays pinned above the grid as you scroll — in a delimited file that row is
   the header, and its row number rides along with it. A file exported with a
   title or a note above its column names can name another row instead: the
@@ -60,11 +62,12 @@ registers ExcelScry with Windows' Default Apps list.
   letter back, and a workbook keeps them always — its rows are data, not a
   table with a header. A file read in another encoding can then be
   saved back out as UTF-8: the bar offers *Save a copy as UTF-8* while the
-  encoding is anything but UTF-8, which writes the same records with the same
-  quoting and line endings through the decoder the grid used, so the accented
-  names that were shown are the ones written. It saves a copy under a new name
-  and never rewrites the original, which is also why the button disappears once
-  the file is read as UTF-8 — there would be nothing to convert.
+  encoding is anything but UTF-8 and there are no unsaved edits, which writes
+  the same records with the same quoting and line endings through the decoder
+  the grid used, so the accented names that were shown are the ones written. It
+  saves a copy under a new name and never rewrites the original, which is also
+  why the button disappears once the file is read as UTF-8 — there would be
+  nothing to convert.
 - **A delimited file's rows can be ordered by one of its columns.** A CSV that
   arrives in whatever order the last export wrote it in reads as a wall of
   records. Clicking a named column's head in the strip now sorts the records by
@@ -74,8 +77,9 @@ registers ExcelScry with Windows' Default Apps list.
   case; a blank field sorts last whichever direction is asked for. The pinned
   header and anything above it keep their places, so an export with a title or
   a note still reads as a document rather than having its preamble shuffled
-  into the data. This is a view of the rows, not an edit: the file on disk is
-  never written. It is a view worth coming back to, so the order is remembered
+  into the data. Sorting is a view of the rows rather than an edit: it moves
+  them in memory and never rewrites the file on disk. It is a view worth coming
+  back to, so the order is remembered
   for the file beside its delimiter and header row, and the export reopens in
   it — the rows are already in that order when the grid is first painted, with
   the arrow and the status bar naming it. *File order* in the delimited-text
@@ -83,6 +87,33 @@ registers ExcelScry with Windows' Default Apps list.
   memory rather than reading the file again, and stops remembering the order. A
   workbook keeps its own row order — its rows are a layout, not a list of
   records — so its column heads stay plain letters and are not sort controls.
+- **A delimited file can be edited and saved in place.** Spreadsheets stay
+  read-only, but `.csv`, `.tsv` and the other delimited text files now open as
+  editable tables. Double-click a cell, press `F2` or `Enter`, or just start
+  typing to edit it over the grid; `Alt+Enter` puts a line break inside a field,
+  `Enter` and `Tab` commit and move on, and `Esc` cancels. Right-clicking a cell,
+  or `Shift+F10`, opens its actions — insert or delete a row or column, clear
+  the cell, undo or redo — while `Delete` or `Backspace` clears the selected
+  cell directly. `Ctrl+Z`, `Ctrl+Shift+Z` and `Ctrl+Y` walk the same history,
+  which covers cell edits and row and column changes together; a column change
+  takes the dragged widths with it, and a row change keeps the pinned header on
+  the row it names. *Save* in the text bar, or `Ctrl+S`, writes the table back
+  to its own file through a temporary sibling and a rename, so a save that fails
+  leaves the previous file whole. The delimiter, encoding, byte order mark, line
+  endings and trailing newline stay as the file had them, and a field is quoted
+  only when its text needs it (a redundant pair of quotes from the original is
+  not kept). A legacy encoding that cannot represent a new character refuses
+  the save rather than writing a substitute, leaving the file as it was. A
+  table that was truncated while loading, or one whose encoding could not be
+  decoded, is not editable, since saving it would drop or damage what the grid
+  could not show. Unsaved changes are marked in the status bar, keep *Save* lit,
+  disable *Save a copy as UTF-8*, and are confirmed before opening another file,
+  reloading, closing the file or closing the window. Sorting is held back while
+  changes are unsaved, and a
+  first edit or structural change to a sorted table returns it to file order and
+  forgets the remembered sort, because that order described the records before
+  they changed. Workbooks remain read-only throughout: their cells ignore the
+  editing keys and menu, and `Ctrl+S` says to use Export to ODS.
 - **Every file reopens where it was left.** A workbook is rarely read from its
   first row, and getting back to the place meant scrolling there again. The
   grid now remembers, per file, the sheet that was in front, the cell that was
@@ -363,6 +394,15 @@ ExcelScry.exe "C:\path\book.xlsx"   # open a workbook straight away
   frozen panes stay frozen, and a hidden column keeps the width it will have
   when it is shown again.
 - **Reload** — re-read the file from disk.
+- **Editing a delimited file** — double-click a cell, press `F2` or `Enter`, or
+  start typing to replace its text; `Alt+Enter` adds a line break, `Enter` and
+  `Tab` commit and move, and `Esc` cancels before anything is written. Right-click
+  a cell, or press `Shift+F10`, to insert or delete a row or column, clear the
+  cell, or undo and redo; `Delete` and `Backspace` clear the selected cell, and
+  `Ctrl+Z`, `Ctrl+Shift+Z` and `Ctrl+Y` walk the edit history. **Save** or
+  `Ctrl+S` writes the changed table back to the file in place, keeping its
+  delimiter, encoding, line endings and quoting rules. Workbooks stay read-only;
+  use **Export to ODS** for those.
 - Arrow keys, `PageUp`/`PageDown`, `Home`/`End` — move the selection, stepping
   over any rows or columns the sheet hides rather than landing on a cell that
   is collapsed away.
@@ -565,6 +605,10 @@ src-tauri/
   workbook.rs           reading via calamine, absolute-coordinate normalisation
   text_table.rs         reading .csv/.tsv records into the same cell model, and
                         working out and decoding their encoding (via chardetng)
+  text_prefs.rs         remembering a delimited file's delimiter, encoding,
+                        header row and sorted order
+  text_edit.rs          editing a delimited table in memory, its undo history,
+                        and writing it back to its own file
   text_export.rs        writing a UTF-8 copy of a delimited file
   ods_export.rs         writing ODS via spreadsheet-ods
   ods_formats.rs        translating format codes into ODF number styles
@@ -610,7 +654,7 @@ samples/                sample files covering the awkward cases: one with a
 ## Tests
 
 ```bash
-cd src-tauri && cargo test        # 214 unit tests
+cd src-tauri && cargo test        # 279 unit tests
 cd src-tauri && cargo clippy --all-targets
 ```
 
@@ -754,6 +798,18 @@ The tests cover the parts that are easy to get subtly wrong:
   both for a file already read as UTF-8 and for a destination that is the
   original under another name or spelling; the recent-files list
   is newest first, deduplicated by path, capped, and pruned when a file is gone;
+- **editing and saving delimited text**: setting and clearing a cell, inserting
+  and deleting rows and columns, and undoing and redoing every step; an empty
+  file growing from its first edit and shrinking back on undo; a sorted table
+  returning to file order on the first real change while a no-op leaves it
+  sorted; a truncated, undecodable, shape-less or non-text file refused; and a
+  save keeping the delimiter, encoding, byte order mark, line endings and
+  trailing newline, quoting a field only when its text needs it, writing UTF-16
+  and Windows-1252 in their own encoding, refusing characters a legacy code
+  page cannot represent without touching the file, and reopening with the same
+  shape. Refreshing a file's stamp after our own save keeps the remembered
+  dialect, header, position and dragged widths, while a file edited outside
+  ExcelScry still starts fresh;
 - display formatting for large integers (no `f64` round trip), fractional
   numbers, times and durations;
 - the package inspector, driven from zips built in memory: each signal is found
@@ -849,7 +905,10 @@ left, with the columns as wide as they were dragged. At `ui-harness.html#legacy`
 itself as Windows-1252 read nobody chose, so *Save a copy as UTF-8* is on offer
 and its success message can be seen; at `ui-harness.html#legacy-jp` a Japanese
 export reports itself as Shift_JIS, with the picker still on Auto and every
-encoding the detector can name offered in it. One mock sheet, *Sized & merged*, carries column
+encoding the detector can name offered in it. The mock also keeps an edit
+history and writes the edited rows back into its in-memory file, so inline
+editing, the cell menu, undo and redo, the unsaved-changes prompt and saving can
+be exercised without a build. One mock sheet, *Sized & merged*, carries column
 widths, row heights and four merged regions, so the geometry, hit-testing and
 arrow-key behaviour can be exercised without a build.
 
@@ -1160,10 +1219,27 @@ starts all of it.
   file: text in another encoding much further in is found by the whole-file
   fallback that runs when a field fails to decode, not before. A chosen
   delimiter, encoding and header row are remembered by path together with the
-  file's size and modification time; editing or replacing the file drops all of
-  them and the next open starts from detection and the first record. A
+  file's size and modification time; replacing or editing the file outside
+  ExcelScry drops all of them and the next open starts from detection and the
+  first record, while saving an edit here refreshes the record so they stay. A
   replacement that leaves both size and timestamp identical is not noticed.
   The shell integration registers the spreadsheet formats, not `.csv`/`.tsv`.
+- **Only delimited text can be edited, and saving rewrites the whole file.**
+  Spreadsheet workbooks stay read-only; they have no editor, cell menu or save.
+  A delimited file that was truncated while loading or whose characters did
+  not decode cleanly is shown read-only, since writing back what the grid could
+  not see would drop or damage it. A legacy encoding refuses characters it
+  cannot represent rather than writing a substitute; re-reading the file as
+  UTF-8 to change that starts again from disk and asks before discarding
+  unsaved edits. Saving writes the parsed records back with the file's
+  delimiter, encoding, byte order mark, line endings and trailing newline,
+  quoting each field only where needed, so redundant quotes from the original
+  are normalised away, and replaces the file without keeping a separate backup.
+  There is no in-place Save As: *Save a copy as UTF-8* writes a new file from
+  the saved original, which is why it waits while edits are unsaved. Editing
+  stays within the same 2,000,000-cell budget as reading, and an edit or
+  insertion that would exceed it is refused. A sorted table is put back in file
+  order by its first edit, since the sort order described the earlier records.
 - **Only a delimited file's header can be pinned.** A workbook's rows pin
   nothing: any of them could be a heading, so none is treated as one. A
   delimited file's chosen row is remembered for that path only, not saved into
@@ -1172,7 +1248,9 @@ starts all of it.
   grid and the cell readout show the number the workbook stored. The formula
   itself is kept for the export, where it is written beside that value.
 - **Macros are never run.** A `.xlsm` opens as data; its VBA project is not
-  executed, extracted or written anywhere. ExcelScry only ever reads.
+  executed, extracted or written anywhere. Spreadsheet workbooks are only ever
+  read; the only file ExcelScry writes back is an edited delimited text file,
+  beside explicit exports and UTF-8 copies.
 - Workbooks are read into memory. Beyond **2,000,000 cells** the remainder is
   dropped and the status bar says so.
 - A workbook whose sheets cannot be parsed fails with an explanatory message

@@ -151,6 +151,31 @@ pub fn remember(directory: &Path, path: &Path, view: ViewState) {
     let _ = write(directory, &store);
 }
 
+/// Bring an entry's file stamp up to date after this app rewrote the file.
+///
+/// Saving changes the file's length and modification time without being a
+/// different file, so the view and dragged widths should still come back next
+/// time rather than being treated as belonging to a replaced file.
+pub fn refresh_stamp(directory: &Path, path: &Path) {
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = read(directory);
+    let key = key(path);
+    if !store.files.contains_key(&key) {
+        return;
+    }
+    match Stamp::of(path) {
+        Some(stamp) => {
+            if let Some(stored) = store.files.get_mut(&key) {
+                stored.stamp = Some(stamp);
+            }
+        }
+        None => {
+            store.files.remove(&key);
+        }
+    }
+    let _ = write(directory, &store);
+}
+
 /// The key a file is remembered under.
 ///
 /// Canonical where the filesystem can say, so the same file opened through
@@ -359,6 +384,26 @@ mod tests {
         // The next position replaces the damaged file.
         remember(&dir, &path, view(3, 0));
         assert_eq!(lookup(&dir, &path), Some(view(3, 0)));
+    }
+
+    #[test]
+    fn refreshing_the_stamp_keeps_the_position_after_our_own_save() {
+        let dir = directory("refresh");
+        let path = file(&dir, "report.xlsx");
+        remember(&dir, &path, view(12, 2));
+
+        std::fs::write(&path, b"a,b,c\nd,e,f\n").expect("the saved contents");
+        refresh_stamp(&dir, &path);
+
+        assert_eq!(lookup(&dir, &path), Some(view(12, 2)));
+    }
+
+    #[test]
+    fn refreshing_a_file_that_was_never_remembered_writes_nothing() {
+        let dir = directory("refresh-none");
+        let path = file(&dir, "raw.xlsx");
+        refresh_stamp(&dir, &path);
+        assert!(read(&dir).files.is_empty());
     }
 
     #[test]

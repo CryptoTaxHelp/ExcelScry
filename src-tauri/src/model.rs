@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::number_format::NumberFormat;
+use crate::text_edit::TextHistory;
 use crate::text_prefs::SortChoice;
+use crate::text_table::TextShape;
 use crate::trust::TrustReport;
 use crate::view_prefs::ViewState;
 
@@ -543,6 +545,15 @@ pub struct TextInfo {
     /// the grid is told, so this is what the strip and the status bar read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort: Option<SortChoice>,
+    /// How the file was written, so saving can reproduce it.
+    #[serde(skip)]
+    pub shape: Option<TextShape>,
+    /// Whether the in-memory table has edits not yet written to the file.
+    #[serde(skip)]
+    pub dirty: bool,
+    /// Edits that can be undone, in file order.
+    #[serde(skip)]
+    pub history: TextHistory,
 }
 
 /// A parsed workbook held in application state.
@@ -848,6 +859,9 @@ mod tests {
             undecodable: false,
             header_row,
             sort: None,
+            shape: None,
+            dirty: false,
+            history: TextHistory::default(),
         }
     }
 
@@ -1201,6 +1215,9 @@ mod tests {
                 undecodable: false,
                 header_row: Some(Some(0)),
                 sort: None,
+                shape: None,
+                dirty: false,
+                history: TextHistory::default(),
             }),
         }
     }

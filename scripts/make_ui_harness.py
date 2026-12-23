@@ -516,9 +516,18 @@ function textWorkbook(path, delimiter, encoding) {
     // back without re-reading the file — the mock's stand-in for the
     // permutation `SheetData` keeps.
     original: rows.slice(),
+    undo: [],
+    redo: [],
+    dirty: false,
+    firstUsedRow: 0,
+    firstUsedCol: 0,
+    usedCells: 0,
     cell: (r, c) =>
-      sheet.data[r] && sheet.data[r][c] !== undefined ? ["s", sheet.data[r][c]] : null,
+      sheet.data[r] && sheet.data[r][c] !== undefined && sheet.data[r][c] !== ""
+        ? ["s", sheet.data[r][c]]
+        : null,
   };
+  mockRecalcSheet(sheet);
   OPENED = [sheet];
   // The order the file was left in. The Rust side applies it while reading, so
   // the mock hands back sorted rows on the next open too, with the choice in
@@ -538,7 +547,7 @@ function textWorkbook(path, delimiter, encoding) {
     fileSize: source.length,
     truncated: false,
     totalCells: 0,
-    usedCells: rows.reduce((count, row) => count + row.length, 0),
+    usedCells: sheet.usedCells,
     trust: TRUST_REPORTS.xlsx,
     view: VIEWS.get(path),
     sheets: [
@@ -546,9 +555,9 @@ function textWorkbook(path, delimiter, encoding) {
         name: sheet.name,
         rows: sheet.rows,
         cols: sheet.cols,
-        usedCells: 0,
-        firstUsedRow: 0,
-        firstUsedCol: 0,
+        usedCells: sheet.usedCells,
+        firstUsedRow: sheet.firstUsedRow,
+        firstUsedCol: sheet.firstUsedCol,
       },
     ],
     text: {
@@ -642,6 +651,115 @@ function mockRememberHeader(path, row) {
     ...(REMEMBERED.get(path) || {}),
     headerRow: row === undefined ? null : row,
   });
+}
+
+/** Recompute the shape and filled-cell facts after an edit. */
+function mockRecalcSheet(sheet) {
+  sheet.rows = sheet.data.length;
+  sheet.cols = sheet.data.reduce((max, row) => Math.max(max, row.length), 0);
+  let used = 0;
+  let firstRow = null;
+  let firstCol = null;
+  for (let r = 0; r < sheet.data.length; r++) {
+    const row = sheet.data[r];
+    for (let c = 0; c < row.length; c++) {
+      if (row[c] !== "" && row[c] !== undefined && row[c] !== null) {
+        used += 1;
+        if (firstRow === null) {
+          firstRow = r;
+          firstCol = c;
+        }
+      }
+    }
+  }
+  sheet.usedCells = used;
+  sheet.firstUsedRow = firstRow;
+  sheet.firstUsedCol = firstCol;
+}
+
+function mockSnapshot(sheet) {
+  return {
+    data: sheet.data.map((row) => row.slice()),
+    original: sheet.original.map((row) => row.slice()),
+  };
+}
+
+function mockRestoreSnapshot(sheet, snapshot) {
+  sheet.data = snapshot.data.map((row) => row.slice());
+  sheet.original = snapshot.original.map((row) => row.slice());
+  mockRecalcSheet(sheet);
+}
+
+/** Forget the remembered sort, as the Rust side does when an edit unsorts. */
+function mockForgetSort() {
+  if (!OPEN_PATH) return;
+  const entry = { ...(REMEMBERED.get(OPEN_PATH) || {}) };
+  delete entry.sort;
+  if (entry.delimiter || entry.encoding || "headerRow" in entry) {
+    REMEMBERED.set(OPEN_PATH, entry);
+  } else {
+    REMEMBERED.delete(OPEN_PATH);
+  }
+}
+
+/** Put the file's own order back before the first edit of a sorted view. */
+function mockUnsortFirst(sheet, viewRow) {
+  if (!mockStoredSort(OPEN_PATH)) return { row: viewRow, sortCleared: false };
+  const selected = sheet.data[viewRow];
+  let fileRow = viewRow;
+  if (selected !== undefined) {
+    const index = sheet.original.findIndex(
+      (row) =>
+        row.length === selected.length && row.every((value, index) => value === selected[index])
+    );
+    if (index >= 0) fileRow = index;
+  }
+  sheet.data = sheet.original.slice();
+  mockForgetSort();
+  return { row: fileRow, sortCleared: true };
+}
+
+function mockEditSheet(index) {
+  const sheet = OPENED[index];
+  if (!sheet || !sheet.data) throw new Error("Only a delimited text file can be edited.");
+  if (!sheet.undo) sheet.undo = [];
+  if (!sheet.redo) sheet.redo = [];
+  return sheet;
+}
+
+function mockMutation(sheet, row, col, sortCleared, dirty) {
+  mockRecalcSheet(sheet);
+  const clampedRow = sheet.rows === 0 ? 0 : Math.min(Math.max(row, 0), sheet.rows - 1);
+  const clampedCol =
+    col === null || col === undefined
+      ? null
+      : sheet.cols === 0
+        ? 0
+        : Math.min(Math.max(col, 0), sheet.cols - 1);
+  sheet.dirty = Boolean(dirty);
+  return {
+    row: clampedRow,
+    col: clampedCol,
+    rows: sheet.rows,
+    cols: sheet.cols,
+    usedCells: sheet.usedCells,
+    firstUsedRow: sheet.firstUsedRow,
+    firstUsedCol: sheet.firstUsedCol,
+    dirty: sheet.dirty,
+    sortCleared: Boolean(sortCleared),
+    canUndo: sheet.undo.length > 0,
+    canRedo: sheet.redo.length > 0,
+  };
+}
+
+function mockRecordEdit(sheet, before, row, col) {
+  sheet.undo.push({ snap: before, row, col });
+  sheet.redo = [];
+}
+
+function mockFileOrder(sheet) {
+  sheet.original = sheet.data.map((row) => row.slice());
+  mockRecalcSheet(sheet);
 }
 
 function workbookInfo(path) {
@@ -742,6 +860,9 @@ const HANDLERS = {
     const first = headerRow === null || headerRow === undefined ? 0 : headerRow + 1;
     if (first > s.data.length) throw new Error("That header row is past the end of the file.");
     mockSortData(s, first, column, descending);
+    // Sorting replaces the order in place, so earlier edits cannot be undone.
+    if (s.undo) s.undo = [];
+    if (s.redo) s.redo = [];
     if (OPEN_PATH) {
       REMEMBERED.set(OPEN_PATH, {
         ...(REMEMBERED.get(OPEN_PATH) || {}),
@@ -756,6 +877,8 @@ const HANDLERS = {
     const s = OPENED[sheet];
     if (!s || !s.original) throw new Error("Only a delimited text file has a file order.");
     s.data = s.original.slice();
+    if (s.undo) s.undo = [];
+    if (s.redo) s.redo = [];
     if (OPEN_PATH) {
       const entry = { ...(REMEMBERED.get(OPEN_PATH) || {}) };
       delete entry.sort;
@@ -772,6 +895,116 @@ const HANDLERS = {
     path: destination || "/mock/legacy-export-utf8.csv",
     bytes: 18432,
   }),
+  set_text_cell: ({ sheet: sheetIndex, row, col, value }) => {
+    const sheet = mockEditSheet(sheetIndex);
+    if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) {
+      throw new Error("That cell is outside the table.");
+    }
+    if (row > sheet.data.length) throw new Error("That cell is outside the table.");
+    if ((sheet.cols === 0 && col !== 0) || (sheet.cols > 0 && col >= sheet.cols)) {
+      throw new Error("That cell is outside the table.");
+    }
+    const current =
+      sheet.data[row] && sheet.data[row][col] !== undefined ? String(sheet.data[row][col]) : "";
+    const next = String(value);
+    if (current === next) return mockMutation(sheet, row, col, false, sheet.dirty);
+    const before = mockSnapshot(sheet);
+    const unsorted = mockUnsortFirst(sheet, row);
+    const fileRow = unsorted.row;
+    if (fileRow === sheet.data.length) sheet.data.push([]);
+    while (sheet.data[fileRow].length <= col) sheet.data[fileRow].push("");
+    sheet.data[fileRow][col] = next;
+    mockFileOrder(sheet);
+    mockRecordEdit(sheet, before, fileRow, col);
+    return mockMutation(sheet, fileRow, col, unsorted.sortCleared, true);
+  },
+  insert_text_row: ({ sheet: sheetIndex, row, below }) => {
+    const sheet = mockEditSheet(sheetIndex);
+    if (sheet.data.length > 0 && (row < 0 || row >= sheet.data.length)) {
+      throw new Error("That row is outside the table.");
+    }
+    const before = mockSnapshot(sheet);
+    const unsorted = mockUnsortFirst(sheet, row);
+    const width = Math.max(1, sheet.cols);
+    const position = sheet.data.length === 0 ? 0 : below ? unsorted.row + 1 : unsorted.row;
+    sheet.data.splice(position, 0, new Array(width).fill(""));
+    mockFileOrder(sheet);
+    mockRecordEdit(sheet, before, position, null);
+    return mockMutation(sheet, position, null, unsorted.sortCleared, true);
+  },
+  delete_text_row: ({ sheet: sheetIndex, row }) => {
+    const sheet = mockEditSheet(sheetIndex);
+    if (row < 0 || row >= sheet.data.length) throw new Error("There is no row to delete.");
+    const before = mockSnapshot(sheet);
+    const unsorted = mockUnsortFirst(sheet, row);
+    const fileRow = Math.min(unsorted.row, sheet.data.length - 1);
+    sheet.data.splice(fileRow, 1);
+    mockFileOrder(sheet);
+    mockRecordEdit(sheet, before, fileRow, null);
+    return mockMutation(sheet, fileRow, null, unsorted.sortCleared, true);
+  },
+  insert_text_column: ({ sheet: sheetIndex, row, col, right }) => {
+    const sheet = mockEditSheet(sheetIndex);
+    if (sheet.cols > 0 && (col < 0 || col >= sheet.cols)) {
+      throw new Error("That column is outside the table.");
+    }
+    if (sheet.cols === 0 && col !== 0) throw new Error("That column is outside the table.");
+    const before = mockSnapshot(sheet);
+    const unsorted = mockUnsortFirst(sheet, row);
+    const at = sheet.cols === 0 ? 0 : col + (right ? 1 : 0);
+    if (at > sheet.cols) throw new Error("That column is outside the table.");
+    for (const record of sheet.data) {
+      if (at < record.length) record.splice(at, 0, "");
+      else while (record.length <= at) record.push("");
+    }
+    mockFileOrder(sheet);
+    mockRecordEdit(sheet, before, unsorted.row, at);
+    return mockMutation(sheet, unsorted.row, at, unsorted.sortCleared, true);
+  },
+  delete_text_column: ({ sheet: sheetIndex, row, col }) => {
+    const sheet = mockEditSheet(sheetIndex);
+    if (sheet.cols === 0 || col < 0 || col >= sheet.cols) {
+      throw new Error("There is no column to delete.");
+    }
+    const before = mockSnapshot(sheet);
+    const unsorted = mockUnsortFirst(sheet, row);
+    for (const record of sheet.data) {
+      if (col < record.length) record.splice(col, 1);
+    }
+    mockFileOrder(sheet);
+    mockRecordEdit(sheet, before, unsorted.row, col);
+    return mockMutation(sheet, unsorted.row, col, unsorted.sortCleared, true);
+  },
+  undo_text_edit: ({ sheet: sheetIndex, row, col }) => {
+    const sheet = mockEditSheet(sheetIndex);
+    if (mockStoredSort(OPEN_PATH)) {
+      throw new Error("Undo is not available while the table is sorted.");
+    }
+    const entry = sheet.undo.pop();
+    if (!entry) throw new Error("There is nothing to undo.");
+    const current = mockSnapshot(sheet);
+    mockRestoreSnapshot(sheet, entry.snap);
+    sheet.redo.push({ snap: current, row: entry.row, col: entry.col });
+    return mockMutation(sheet, entry.row, entry.col, false, true);
+  },
+  redo_text_edit: ({ sheet: sheetIndex, row, col }) => {
+    const sheet = mockEditSheet(sheetIndex);
+    if (mockStoredSort(OPEN_PATH)) {
+      throw new Error("Redo is not available while the table is sorted.");
+    }
+    const entry = sheet.redo.pop();
+    if (!entry) throw new Error("There is nothing to redo.");
+    const current = mockSnapshot(sheet);
+    mockRestoreSnapshot(sheet, entry.snap);
+    sheet.undo.push({ snap: current, row: entry.row, col: entry.col });
+    return mockMutation(sheet, entry.row, entry.col, false, true);
+  },
+  save_text_file: () => {
+    const sheet = mockEditSheet(0);
+    sheet.dirty = false;
+    const bytes = sheet.data.reduce((total, record) => total + record.join(",").length + 1, 0);
+    return { path: OPEN_PATH || "/mock/ExcelScry-sample.csv", bytes };
+  },
   get_rows: ({ sheet, rowStart, rowCount, colStart, colCount }) => {
     const s = OPENED[sheet];
     const rEnd = Math.min(rowStart + rowCount, s.rows);

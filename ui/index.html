@@ -233,15 +233,26 @@
         </button>
         <span class="textbar-detected" id="text-detected"></span>
         <span class="textbar-hint" id="text-hint" hidden></span>
-        <button
-          id="btn-save-utf8"
-          class="btn textbar-action"
-          type="button"
-          hidden
-          title="Save a decoded UTF-8 copy; the original file is left untouched."
-        >
-          Save a copy as UTF-8
-        </button>
+        <div class="textbar-actions">
+          <button
+            id="btn-save-text"
+            class="btn textbar-action"
+            type="button"
+            hidden
+            title="Write changes back to this file (Ctrl+S)"
+          >
+            Save
+          </button>
+          <button
+            id="btn-save-utf8"
+            class="btn textbar-action"
+            type="button"
+            hidden
+            title="Save a decoded UTF-8 copy; the original file is left untouched."
+          >
+            Save a copy as UTF-8
+          </button>
+        </div>
       </div>
 
       <main class="stage" id="stage">
@@ -319,6 +330,18 @@
             </div>
             <div class="body" id="body">
               <div class="cells" id="cells"></div>
+            </div>
+            <!-- The cell being edited, drawn over the grid so the sheet's
+                 scroll and geometry stay untouched while typing. -->
+            <div class="editor-layer" id="editor-layer" hidden>
+              <textarea
+                id="cell-editor"
+                class="cell-editor"
+                rows="1"
+                spellcheck="false"
+                wrap="off"
+                aria-label="Edit cell"
+              ></textarea>
             </div>
           </div>
           <div class="tabs" id="tabs"></div>
@@ -530,6 +553,53 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Actions on the selected cell of a delimited text file, opened by
+         right-click or Shift+F10. Workbooks are read-only and never show it. -->
+    <div class="menu cell-menu" id="cell-menu" role="menu" aria-label="Cell actions" hidden>
+      <button class="menu-item" type="button" role="menuitem" data-action="insert-row-above">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Insert row above</span>
+      </button>
+      <button class="menu-item" type="button" role="menuitem" data-action="insert-row-below">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Insert row below</span>
+      </button>
+      <button class="menu-item" type="button" role="menuitem" data-action="delete-row">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Delete row</span>
+      </button>
+      <div class="menu-rule" aria-hidden="true"></div>
+      <button class="menu-item" type="button" role="menuitem" data-action="insert-col-left">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Insert column left</span>
+      </button>
+      <button class="menu-item" type="button" role="menuitem" data-action="insert-col-right">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Insert column right</span>
+      </button>
+      <button class="menu-item" type="button" role="menuitem" data-action="delete-col">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Delete column</span>
+      </button>
+      <div class="menu-rule" aria-hidden="true"></div>
+      <button class="menu-item" type="button" role="menuitem" data-action="clear-cell">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Clear cell</span>
+        <span class="menu-note">Delete</span>
+      </button>
+      <div class="menu-rule" aria-hidden="true"></div>
+      <button class="menu-item" type="button" role="menuitem" data-action="undo">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Undo</span>
+        <span class="menu-note">Ctrl+Z</span>
+      </button>
+      <button class="menu-item" type="button" role="menuitem" data-action="redo">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-text">Redo</span>
+        <span class="menu-note">Ctrl+Y</span>
+      </button>
     </div>
 
     <script src="app.js"></script>

@@ -9,6 +9,37 @@ those entries into a version section and tags the commit that holds it.
 
 ## [Unreleased]
 
+### Added
+
+- **Delimited text files can be edited and saved in place.** Spreadsheet
+  workbooks stay read-only, but `.csv`, `.tsv` and the other delimited text
+  files now open as editable tables: double-clicking a cell, pressing `F2` or
+  `Enter`, or simply starting to type opens an editor over the grid, `Alt+Enter`
+  puts a line break in a field, `Enter` and `Tab` commit and move, and `Esc`
+  cancels. Right-clicking a cell, or `Shift+F10`, offers to insert or delete a
+  row or column, clear the cell, and undo or redo; `Delete` and `Backspace`
+  clear the selected cell directly. Undo and redo answer `Ctrl+Z`,
+  `Ctrl+Shift+Z` and `Ctrl+Y`, and cover row and column insertions and deletions
+  as well as cell edits, keeping the pinned header and dragged column widths in
+  step as structure changes. An empty file grows from its first edit.
+
+- **Saving keeps the file's own shape.** **Save** in the text bar, or `Ctrl+S`,
+  writes the edited table back to its own file through a temporary sibling and
+  a rename, so a save that fails leaves the previous file whole. The delimiter,
+  encoding, byte order mark, line endings and trailing newline are kept, and a
+  field is quoted only when its new text needs it. A file in a legacy encoding
+  refuses characters that code page cannot represent rather than writing a
+  substitute; a table that was only partly loaded or whose bytes did not decode
+  cleanly stays read-only, since saving it would drop or damage what was not
+  shown. Unsaved changes are marked in the status bar, keep **Save** lit, make
+  **Save a copy as UTF-8** wait, and are confirmed before opening another file,
+  reloading, closing the file or closing the window. Sorting is refused while
+  changes are unsaved, and the
+  first edit or structural change to a sorted table returns it to file order
+  and forgets the remembered sort, because that order described the records
+  before they changed. Workbooks never expose the editor, cell menu or save;
+  `Ctrl+S` on one says to use Export to ODS instead.
+
 ## [0.6.0] - 2026-10-21
 
 ### Added

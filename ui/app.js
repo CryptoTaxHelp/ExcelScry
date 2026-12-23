@@ -242,6 +242,19 @@ const state = {
    *  pixels. Seeded from the file's remembered view and written back with the
    *  reopen position, so the columns come back as wide as they were left. */
   widths: {},
+  /** Whether the open text table has edits that have not been saved. */
+  dirty: false,
+  /** Whether the text table's edit history has a step either way. */
+  canUndo: false,
+  canRedo: false,
+  /** The active inline edit, `{ row, col, original }`, or null. */
+  editing: null,
+  /** Header and width adjustments paired with the backend's undo and redo
+   *  entries, so structural edits come back the same way. */
+  undoMeta: [],
+  redoMeta: [],
+  /** The cell menu's position, or null while it is closed. */
+  cellMenu: null,
 };
 
 const els = {
@@ -309,6 +322,10 @@ const els = {
   depsBody: document.getElementById("deps-body"),
   btnDepsClose: document.getElementById("btn-deps-close"),
   btnSaveUtf8: document.getElementById("btn-save-utf8"),
+  btnSaveText: document.getElementById("btn-save-text"),
+  editorLayer: document.getElementById("editor-layer"),
+  cellEditor: document.getElementById("cell-editor"),
+  cellMenu: document.getElementById("cell-menu"),
   frozenViewport: document.getElementById("frozen-viewport"),
   frozen: document.getElementById("frozen"),
   frozenCorner: document.getElementById("frozen-corner"),
@@ -507,10 +524,15 @@ function setBusy(busy, message) {
   els.btnOpen2.disabled = busy;
   els.btnExport.disabled = busy || !state.info;
   els.btnReload.disabled = busy || !state.info;
-  els.btnSaveUtf8.disabled = busy || !canSaveUtf8();
+  els.btnSaveUtf8.disabled = busy || !canSaveUtf8() || state.dirty;
   // A menu that is open across a read would be acting on a file that is gone.
-  if (busy) closeViewMenu();
+  if (busy) {
+    closeViewMenu();
+    closeCellMenu();
+  }
+  updateSaveButton();
   updateViewMenu();
+  updateFileOrderButton();
   document.body.style.cursor = busy ? "progress" : "";
   if (message) flash(message);
 }
@@ -535,6 +557,12 @@ function pinnedRow() {
 // Always keep one row/column of header geometry, even for an empty sheet.
 const gridRows = () => Math.max(realRows(), 1);
 const gridCols = () => Math.max(realCols(), 1);
+
+/** Whether the chosen header row is currently drawn pinned above the body. */
+function pinnedHeaderShown() {
+  const header = pinnedRow();
+  return header !== null && realRows() > header + 1 && els.body.scrollTop > geom.ys[header];
+}
 
 /**
  * The workbook's frozen rows and columns, bounded by the sheet.
@@ -838,6 +866,12 @@ function sortFromText(text) {
  */
 async function sortByColumn(col) {
   if (!isTextTable() || state.busy) return;
+  await settleEdit();
+  if (state.busy || !isTextTable()) return;
+  if (state.dirty) {
+    flash("Save or discard your changes before sorting this table.", true);
+    return;
+  }
   const header = pinnedRow();
   if (header === null) return;
   const same = Boolean(state.sort && state.sort.col === col);
@@ -857,6 +891,12 @@ async function sortByColumn(col) {
     return;
   }
   state.sort = { col, descending, label };
+  // Sorting replaces the rows in place, so the edits that were in memory are
+  // gone with the old order; there is nothing left to undo or redo.
+  state.canUndo = false;
+  state.canRedo = false;
+  state.undoMeta.length = 0;
+  state.redoMeta.length = 0;
   // The rows themselves moved, so every cached tile is stale and the grid has
   // to ask for them again. The geometry stays: a row keeps its height, and the
   // header is still the row the header was pinned to.
@@ -873,7 +913,7 @@ async function sortByColumn(col) {
 function updateFileOrderButton() {
   const sorted = Boolean(state.info && state.info.text && state.sort);
   els.btnFileOrder.hidden = !sorted;
-  els.btnFileOrder.disabled = !sorted || state.busy;
+  els.btnFileOrder.disabled = !sorted || state.busy || state.dirty;
 }
 
 /**
@@ -885,6 +925,12 @@ function updateFileOrderButton() {
  */
 async function restoreFileOrder() {
   if (!isTextTable() || state.busy || !state.sort) return;
+  await settleEdit();
+  if (state.busy || !state.sort) return;
+  if (state.dirty) {
+    flash("Save or discard your changes before changing the order.", true);
+    return;
+  }
   try {
     await invoke("restore_text_order", { sheet: state.sheet });
   } catch (err) {
@@ -1431,8 +1477,7 @@ function hiddenBandMarkup(view) {
  */
 function renderFrozenRow(view) {
   const header = pinnedRow();
-  const show =
-    header !== null && realRows() > header + 1 && view.scrollTop > geom.ys[header];
+  const show = pinnedHeaderShown();
   els.frozenViewport.hidden = !show;
   els.frozenCorner.hidden = !show;
   if (!show) return;
@@ -1816,20 +1861,42 @@ function select(row, col, { scrollIntoView = false } = {}) {
 }
 
 /**
- * Turn a pointer position into a cell, honouring the frozen bands.
+ * Turn a pointer position into a cell, honouring the frozen bands and the
+ * pinned header row.
  *
  * Inside the frozen width or height the sheet coordinate is the viewport
- * coordinate; outside it, the body's scroll offset applies.
+ * coordinate; outside it, the body's scroll offset applies. The pinned header
+ * strip sits over the body's top edge and reports that header's row.
  */
-function selectAtPoint(event) {
-  if (!state.info) return;
+function cellFromPoint(event) {
   const rect = els.body.getBoundingClientRect();
   const x = clamp(event.clientX - rect.left, 0, Math.max(rect.width - 1, 0));
   const y = clamp(event.clientY - rect.top, 0, Math.max(rect.height - 1, 0));
   const freeze = frozenCounts();
   const size = frozenSize(freeze);
-  const col = colAtX(x < size.width ? x : x + els.body.scrollLeft);
-  const row = rowAtY(y < size.height ? y : y + els.body.scrollTop);
+  if (pinnedHeaderShown() && y < rowHeight(pinnedRow())) {
+    return {
+      row: pinnedRow(),
+      col: colAtX(x < size.width ? x : x + els.body.scrollLeft),
+    };
+  }
+  return {
+    row: rowAtY(y < size.height ? y : y + els.body.scrollTop),
+    col: colAtX(x < size.width ? x : x + els.body.scrollLeft),
+  };
+}
+
+function selectAtPoint(event) {
+  if (!state.info) return;
+  const { row, col } = cellFromPoint(event);
+  if (state.editing) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    commitEdit().then(() => {
+      if (state.info && !state.busy) select(row, col);
+    });
+    return;
+  }
   select(row, col);
 }
 
@@ -2066,6 +2133,604 @@ function legacyCopy(text, done) {
 }
 
 // --------------------------------------------------------------------------
+// Editing a delimited text table
+// --------------------------------------------------------------------------
+
+/** Resolves once the edit currently committed, if any, has reached the grid. */
+let editPromise = Promise.resolve();
+const HISTORY_NOOP = Object.freeze({ undo() {}, redo() {} });
+
+/** Why the open file cannot be edited right now, or empty when it can. */
+function editBlockReason() {
+  if (!state.info || !state.info.text) return "Only a delimited text file can be edited.";
+  if (state.busy) return "Wait for the current operation to finish.";
+  if (state.info.truncated) {
+    return "This table was only partly loaded, so editing it would drop the rest of the file.";
+  }
+  if (state.info.text.undecodable) return "Choose the right encoding before editing this file.";
+  return "";
+}
+
+function canEditCell() {
+  return Boolean(
+    state.info &&
+      state.info.text &&
+      !state.busy &&
+      !state.info.truncated &&
+      !state.info.text.undecodable
+  );
+}
+
+/** Settle a commit before an action that depends on the grid's current cells. */
+async function settleEdit() {
+  if (state.editing) commitEdit();
+  return editPromise;
+}
+
+/** Ask before an action replaces edits that have not been saved. */
+async function confirmDiscardChanges() {
+  if (!state.info || !state.dirty) return true;
+  try {
+    return await window.confirm(
+      `Discard unsaved changes to ${state.info.fileName || "this file"}?`
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hideEditor() {
+  if (document.activeElement === els.cellEditor) els.cellEditor.blur();
+  els.editorLayer.hidden = true;
+  els.cellEditor.value = "";
+}
+
+function cancelEdit() {
+  if (!state.editing) return;
+  state.editing = null;
+  hideEditor();
+  updateSaveButton();
+  updateReadout();
+  scheduleRender();
+}
+
+/** Where the editor sits over the body: the cell's box, clamped to the pane. */
+function placeEditor() {
+  if (!state.editing) return;
+  const editor = els.cellEditor;
+  const { row, col } = state.editing;
+  const pinned = pinnedHeaderShown() && row === pinnedRow();
+  const x = Math.max(0, geom.xs[col] - els.body.scrollLeft);
+  const y = pinned ? 0 : Math.max(0, geom.ys[row] - els.body.scrollTop);
+  const baseW = Math.max(MIN_COL_W, colWidth(col));
+  const baseH = Math.max(ROW_H, rowHeight(row));
+  const availW = Math.max(48, els.body.clientWidth - x);
+  const availH = Math.max(ROW_H, els.body.clientHeight - y);
+  editor.style.left = `${x}px`;
+  editor.style.top = `${y}px`;
+  editor.style.lineHeight = `${Math.max(14, baseH - 4)}px`;
+  editor.style.width = `${Math.min(baseW, availW)}px`;
+  editor.style.height = `${Math.min(baseH, availH)}px`;
+  // Grow with what is typed so a long value or a second line stays readable
+  // while it is being entered.
+  const wantedW = Math.max(baseW, editor.scrollWidth + 2);
+  const wantedH = Math.max(baseH, editor.scrollHeight + 1);
+  editor.style.width = `${Math.min(wantedW, availW)}px`;
+  editor.style.height = `${Math.min(wantedH, availH)}px`;
+}
+
+/** The cell's viewport box, used to anchor the keyboard-opened menu. */
+function cellClientBox(row, col) {
+  const rect = els.body.getBoundingClientRect();
+  const pinned = pinnedHeaderShown() && row === pinnedRow();
+  const left = rect.left + Math.max(0, geom.xs[col] - els.body.scrollLeft);
+  const top = rect.top + (pinned ? 0 : Math.max(0, geom.ys[row] - els.body.scrollTop));
+  return { left, top, bottom: top + rowHeight(row), right: left + colWidth(col) };
+}
+
+/**
+ * Start editing a cell in place.
+ *
+ * `initial` replaces the cell's text on the first keystroke; without it, the
+ * existing text is selected so typing replaces it as a spreadsheet would.
+ */
+async function startEdit(row, col, { initial = null } = {}) {
+  if (!state.info || !state.info.text) return;
+  const refused = editBlockReason();
+  if (refused) {
+    flash(refused, true);
+    return;
+  }
+  await settleEdit();
+  if (!canEditCell()) return;
+  if (!Number.isInteger(row) || !Number.isInteger(col)) return;
+  if (row < 0 || col < 0 || row >= realRows() || (realCols() > 0 && col >= realCols())) {
+    // An empty table shows one virtual cell; its first keystroke makes the row.
+    if (!(realRows() === 0 && row === 0 && col === 0)) return;
+  }
+  const cell = cellAt(row, col);
+  if (cell === undefined) {
+    flash("That cell is still loading — try again.", true);
+    return;
+  }
+  const original = cell ? cell[3] || cell[1] || "" : "";
+  state.editing = { row, col, original };
+  select(row, col);
+  const editor = els.cellEditor;
+  editor.value = initial === null ? original : initial;
+  els.editorLayer.hidden = false;
+  placeEditor();
+  editor.focus();
+  if (initial === null) editor.select();
+  else editor.setSelectionRange(editor.value.length, editor.value.length);
+  updateSaveButton();
+}
+
+/** Patch a loaded tile with the new text, so a plain cell edit needs no refetch. */
+function patchTileCell(row, col, value) {
+  const tr = Math.floor(row / TILE_ROWS);
+  const tc = Math.floor(col / TILE_COLS);
+  const tile = state.tiles.get(tileKey(tr, tc));
+  if (!tile) return;
+  const localRow = row - tr * TILE_ROWS;
+  const localCol = col - tc * TILE_COLS;
+  if (!tile.data[localRow]) {
+    if (!value) return;
+    tile.data[localRow] = [];
+  }
+  tile.data[localRow][localCol] = value === "" ? null : ["s", value];
+}
+
+function pushHistoryMeta(meta) {
+  state.undoMeta.push(meta || HISTORY_NOOP);
+  state.redoMeta.length = 0;
+}
+
+function setHeaderAfterEdit(next) {
+  if (!isTextTable()) return;
+  const rows = realRows();
+  state.headerRow = Number.isInteger(next) && next >= 0 && next < rows ? next : null;
+}
+
+/** Shift the dragged and file width columns after a column insertion/deletion. */
+function widthsInsertAt(at) {
+  const dragged = state.widths[state.sheet];
+  if (dragged) {
+    const next = {};
+    for (const key of Object.keys(dragged)) {
+      const col = Number(key);
+      if (!Number.isInteger(col)) continue;
+      next[col >= at ? col + 1 : col] = dragged[key];
+    }
+    state.widths[state.sheet] = next;
+  }
+  const sheet = currentSheet();
+  if (sheet && Array.isArray(sheet.colWidths) && sheet.colWidths.length) {
+    sheet.colWidths = sheet.colWidths
+      .map(([col, pixels]) => [col >= at ? col + 1 : col, pixels])
+      .sort((a, b) => a[0] - b[0]);
+  }
+}
+
+function widthsDeleteAt(at) {
+  const dragged = state.widths[state.sheet];
+  if (dragged) {
+    const next = {};
+    for (const key of Object.keys(dragged)) {
+      const col = Number(key);
+      if (!Number.isInteger(col) || col === at) continue;
+      next[col > at ? col - 1 : col] = dragged[key];
+    }
+    state.widths[state.sheet] = next;
+  }
+  const sheet = currentSheet();
+  if (sheet && Array.isArray(sheet.colWidths) && sheet.colWidths.length) {
+    sheet.colWidths = sheet.colWidths
+      .filter(([col]) => col !== at)
+      .map(([col, pixels]) => [col > at ? col - 1 : col, pixels])
+      .sort((a, b) => a[0] - b[0]);
+  }
+}
+
+/** Apply a mutation answer to the sheet, selection and chrome. */
+function applyTextMutation(result, { adjust = null, cell = null, moveSelection = false } = {}) {
+  const sheet = currentSheet();
+  const oldRows = sheet ? sheet.rows : 0;
+  const oldCols = sheet ? sheet.cols : 0;
+  if (sheet) {
+    sheet.rows = result.rows;
+    sheet.cols = result.cols;
+    sheet.usedCells = result.usedCells;
+    sheet.firstUsedRow = result.firstUsedRow;
+    sheet.firstUsedCol = result.firstUsedCol;
+  }
+  if (state.info) state.info.usedCells = result.usedCells;
+  if (adjust) adjust();
+  if (state.headerRow !== null && state.headerRow >= result.rows) {
+    state.headerRow = result.rows > 0 ? result.rows - 1 : null;
+  }
+  state.dirty = result.dirty;
+  state.canUndo = result.canUndo;
+  state.canRedo = result.canRedo;
+  if (result.sortCleared) state.sort = null;
+
+  const moved = result.sortCleared || result.rows !== oldRows || result.cols !== oldCols;
+  if (moved || !cell) resetTiles();
+  else patchTileCell(cell.row, cell.col, cell.value);
+
+  rebuildGeometry();
+  layoutSheet();
+  updateTextBar();
+  updateHiddenButton();
+  updateStatus();
+  if (moveSelection || result.sortCleared) {
+    const col = result.col === null || result.col === undefined ? state.selection.col : result.col;
+    select(result.row, col, { scrollIntoView: Boolean(result.sortCleared) });
+  } else {
+    // Geometry may have shifted under the selected cell; keep it valid.
+    select(state.selection.row, state.selection.col);
+  }
+  updateReadout();
+  scheduleRender();
+  if (result.sortCleared) flash("The table was put back in file order.");
+}
+
+function requestCellEdit(row, col, value, { selectResult = false } = {}) {
+  const promise = (async () => {
+    try {
+      const result = await invoke("set_text_cell", {
+        sheet: state.sheet,
+        row,
+        col,
+        value: String(value),
+      });
+      pushHistoryMeta(HISTORY_NOOP);
+      const after = result.col === null || result.col === undefined ? col : result.col;
+      applyTextMutation(result, {
+        cell: result.sortCleared ? null : { row: result.row, col: after, value: String(value) },
+        moveSelection: selectResult,
+      });
+      return result;
+    } catch (err) {
+      flash(String(err), true);
+      updateSaveButton();
+      return null;
+    }
+  })();
+  editPromise = promise;
+  return promise;
+}
+
+/**
+ * Finish the inline edit, if one is open.
+ *
+ * A value that did not change is not sent at all; everything else goes to the
+ * backend, which answers with where the edited cell ended up in file order.
+ */
+function commitEdit({ selectResult = false } = {}) {
+  if (!state.editing) return editPromise;
+  const { row, col, original } = state.editing;
+  const value = els.cellEditor.value;
+  state.editing = null;
+  hideEditor();
+  if (value === original) {
+    const unchanged = { row, col, sortCleared: false, changed: false };
+    editPromise = Promise.resolve(unchanged);
+    updateSaveButton();
+    updateReadout();
+    scheduleRender();
+    return editPromise;
+  }
+  return requestCellEdit(row, col, value, { selectResult });
+}
+
+/** Run one edit command, carrying the front-end header/width change with it. */
+async function performTextEdit(command, args, prepareMeta) {
+  const promise = (async () => {
+    await settleEdit();
+    if (!canEditCell()) {
+      const reason = editBlockReason();
+      if (reason) flash(reason, true);
+      return null;
+    }
+    let result;
+    try {
+      result = await invoke(command, { sheet: state.sheet, ...args });
+    } catch (err) {
+      flash(String(err), true);
+      return null;
+    }
+    const meta = prepareMeta ? prepareMeta(result) || HISTORY_NOOP : HISTORY_NOOP;
+    pushHistoryMeta(meta);
+    applyTextMutation(result, { adjust: meta.redo, moveSelection: true });
+    return result;
+  })();
+  editPromise = promise;
+  return promise;
+}
+
+async function textInsertRow(below) {
+  closeCellMenu();
+  await settleEdit();
+  if (!canEditCell()) {
+    const reason = editBlockReason();
+    if (reason) flash(reason, true);
+    return;
+  }
+  const row = state.selection.row;
+  await performTextEdit("insert_text_row", { row, below }, (result) => {
+    const at = result.row;
+    return {
+      undo: () => {
+        const h = state.headerRow;
+        if (h !== null && h > at) setHeaderAfterEdit(h - 1);
+      },
+      redo: () => {
+        const h = state.headerRow;
+        if (h !== null && h >= at) setHeaderAfterEdit(h + 1);
+      },
+    };
+  });
+}
+
+async function textDeleteRow() {
+  closeCellMenu();
+  await settleEdit();
+  if (!canEditCell()) {
+    const reason = editBlockReason();
+    if (reason) flash(reason, true);
+    return;
+  }
+  const row = state.selection.row;
+  await performTextEdit("delete_text_row", { row }, (result) => {
+    const at = result.row;
+    const removedHeader = state.headerRow === at;
+    return {
+      undo: () => {
+        const h = state.headerRow;
+        if (removedHeader && h === null) setHeaderAfterEdit(at);
+        else if (h !== null && h >= at) setHeaderAfterEdit(h + 1);
+      },
+      redo: () => {
+        const h = state.headerRow;
+        if (h === at) setHeaderAfterEdit(null);
+        else if (h !== null && h > at) setHeaderAfterEdit(h - 1);
+      },
+    };
+  });
+}
+
+async function textInsertColumn(right) {
+  closeCellMenu();
+  await settleEdit();
+  if (!canEditCell()) {
+    const reason = editBlockReason();
+    if (reason) flash(reason, true);
+    return;
+  }
+  const row = state.selection.row;
+  const col = state.selection.col;
+  await performTextEdit("insert_text_column", { row, col, right }, (result) => {
+    const at =
+      result.col === null || result.col === undefined ? col + (right ? 1 : 0) : result.col;
+    return {
+      undo: () => widthsDeleteAt(at),
+      redo: () => widthsInsertAt(at),
+    };
+  });
+}
+
+async function textDeleteColumn() {
+  closeCellMenu();
+  await settleEdit();
+  if (!canEditCell()) {
+    const reason = editBlockReason();
+    if (reason) flash(reason, true);
+    return;
+  }
+  const row = state.selection.row;
+  const col = state.selection.col;
+  const dragged = state.widths[state.sheet];
+  const removedDragged = dragged && col in dragged ? dragged[col] : undefined;
+  const sheet = currentSheet();
+  let removedFile;
+  if (sheet && Array.isArray(sheet.colWidths)) {
+    const entry = sheet.colWidths.find(([index]) => index === col);
+    if (entry) removedFile = entry[1];
+  }
+  await performTextEdit("delete_text_column", { row, col }, (result) => {
+    const at = result.col === null || result.col === undefined ? col : result.col;
+    return {
+      undo: () => {
+        widthsInsertAt(at);
+        if (removedDragged !== undefined) draggedWidths()[at] = removedDragged;
+        if (removedFile !== undefined) {
+          const current = currentSheet();
+          if (current) {
+            const list = (current.colWidths || []).filter(([index]) => index !== at);
+            list.push([at, removedFile]);
+            list.sort((a, b) => a[0] - b[0]);
+            current.colWidths = list;
+          }
+        }
+      },
+      redo: () => widthsDeleteAt(at),
+    };
+  });
+}
+
+async function clearSelectedCell() {
+  closeCellMenu();
+  await settleEdit();
+  if (!canEditCell()) {
+    const reason = editBlockReason();
+    if (reason) flash(reason, true);
+    return;
+  }
+  const { row, col } = state.selection;
+  const cell = cellAt(row, col);
+  if (cell === undefined) return;
+  const current = cell ? cell[3] || cell[1] || "" : "";
+  if (current === "") return;
+  await requestCellEdit(row, col, "", { selectResult: true });
+}
+
+async function stepTextHistory(redo) {
+  closeCellMenu();
+  await settleEdit();
+  if (!canEditCell()) {
+    const reason = editBlockReason();
+    if (reason) flash(reason, true);
+    return;
+  }
+  const stack = redo ? state.redoMeta : state.undoMeta;
+  const other = redo ? state.undoMeta : state.redoMeta;
+  if (stack.length === 0) {
+    flash(redo ? "There is nothing to redo." : "There is nothing to undo.", true);
+    return;
+  }
+  const { row, col } = state.selection;
+  let result;
+  try {
+    result = await invoke(redo ? "redo_text_edit" : "undo_text_edit", {
+      sheet: state.sheet,
+      row,
+      col,
+    });
+  } catch (err) {
+    flash(String(err), true);
+    return;
+  }
+  const meta = stack.pop() || HISTORY_NOOP;
+  other.push(meta);
+  applyTextMutation(result, {
+    adjust: redo ? meta.redo : meta.undo,
+    moveSelection: true,
+  });
+}
+
+const undoTextEdit = () => stepTextHistory(false);
+const redoTextEdit = () => stepTextHistory(true);
+
+function updateSaveButton() {
+  const text = state.info && state.info.text;
+  els.btnSaveText.hidden = !text;
+  if (!text) {
+    els.btnSaveText.disabled = true;
+    els.btnSaveText.classList.remove("btn-primary");
+    els.btnSaveText.title = "";
+    return;
+  }
+  const blocked = editBlockReason();
+  const busy = state.busy;
+  const pending = state.dirty || (state.editing && els.cellEditor.value !== state.editing.original);
+  const canSave = !busy && !blocked && Boolean(pending);
+  els.btnSaveText.disabled = !canSave;
+  els.btnSaveText.classList.toggle("btn-primary", canSave);
+  if (busy) {
+    els.btnSaveText.title = "";
+  } else if (blocked) {
+    els.btnSaveText.title = blocked;
+  } else if (!pending) {
+    els.btnSaveText.title = "No unsaved changes.";
+  } else {
+    els.btnSaveText.title = `Save changes to ${state.info.fileName || "this file"} (Ctrl+S)`;
+  }
+}
+
+async function saveTextFile() {
+  if (!state.info || !state.info.text) return;
+  closeCellMenu();
+  await settleEdit();
+  if (state.busy) return;
+  if (!state.dirty) {
+    flash("No changes to save.");
+    return;
+  }
+  const blocked = editBlockReason();
+  if (blocked) {
+    flash(blocked, true);
+    return;
+  }
+  if (state.sort) {
+    flash("Put the table back in file order before saving.", true);
+    return;
+  }
+  setBusy(true, "Saving…");
+  try {
+    const summary = await invoke("save_text_file", {});
+    state.dirty = false;
+    state.info.fileSize = summary.bytes;
+    // A structural edit may have moved the pinned header; store it now that
+    // the file has the same contents the header describes.
+    if (isTextTable()) rememberHeader(state.headerRow);
+    updateTextBar();
+    updateStatus();
+    scheduleRender();
+    flash(`Saved ${state.info.fileName} (${formatBytes(summary.bytes)}).`);
+  } catch (err) {
+    flash(String(err), true);
+  } finally {
+    setBusy(false);
+    updateTextBar();
+  }
+}
+
+// --------------------------------------------------------------------------
+// The cell menu
+// --------------------------------------------------------------------------
+
+function closeCellMenu() {
+  if (els.cellMenu.contains(document.activeElement)) document.activeElement.blur();
+  els.cellMenu.hidden = true;
+  state.cellMenu = null;
+}
+
+function openCellMenu(row, col, clientX, clientY) {
+  if (!canEditCell()) return;
+  const menu = els.cellMenu;
+  select(row, col);
+  const cell = cellAt(row, col);
+  const value = cell && cell !== undefined ? cell[3] || cell[1] || "" : "";
+  const enable = (action, on, why = "") => {
+    const item = menu.querySelector(`[data-action="${action}"]`);
+    if (!item) return;
+    item.disabled = !on;
+    if (why && !on) item.title = why;
+    else item.removeAttribute("title");
+  };
+  const hasRows = realRows() > 0 && row < realRows();
+  const hasCols = realCols() > 0 && col < realCols();
+  enable("insert-row-above", true);
+  enable("insert-row-below", true);
+  enable("delete-row", hasRows, "There is no row to delete.");
+  enable("insert-col-left", true);
+  enable("insert-col-right", true);
+  enable("delete-col", hasCols, "There is no column to delete.");
+  enable("clear-cell", Boolean(value), "The cell is already empty.");
+  enable("undo", state.canUndo, "There is nothing to undo.");
+  enable("redo", state.canRedo, "There is nothing to redo.");
+  menu.hidden = false;
+  state.cellMenu = { row, col };
+  const width = menu.offsetWidth;
+  const height = menu.offsetHeight;
+  const left = clamp(clientX, 4, Math.max(4, window.innerWidth - width - 4));
+  const top = clamp(clientY, 4, Math.max(4, window.innerHeight - height - 4));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  const first = [...menu.querySelectorAll(".menu-item")].find((item) => !item.disabled);
+  if (first) first.focus();
+}
+
+function stepCellMenu(delta) {
+  const items = [...els.cellMenu.querySelectorAll(".menu-item")].filter((item) => !item.disabled);
+  if (!items.length) return;
+  const at = items.indexOf(document.activeElement);
+  const next = at < 0 ? (delta > 0 ? 0 : items.length - 1) : (at + delta + items.length) % items.length;
+  items[next].focus();
+}
+
+// --------------------------------------------------------------------------
 // Opening and closing files
 // --------------------------------------------------------------------------
 
@@ -2088,6 +2753,7 @@ function headerAfterOpen(info, previous) {
   const remembered = "headerRow" in info.text ? info.text.headerRow : 0;
   const candidate = Number.isInteger(previous) ? previous : remembered;
   if (candidate === null) return null;
+  if (rows === 0) return null;
   return Number.isInteger(candidate) && candidate < rows ? candidate : 0;
 }
 
@@ -2127,13 +2793,19 @@ async function refreshRecent() {
  * cells already in memory. Any other format ignores the dialect.
  */
 async function openPath(path, dialect = { delimiter: "", encoding: "" }, { explicit = false } = {}) {
-  if (!path) return;
+  if (!path) return false;
+  // A value still being typed belongs to the file that is open now, and an
+  // open that would replace unsaved edits asks first.
+  await settleEdit();
+  if (state.busy) return false;
+  if (!(await confirmDiscardChanges())) return false;
   // A move that has not been written yet still belongs to the file that is
   // open now, not to the one about to replace it.
   flushViewSave();
   // The panel and the menu are about the file being replaced.
   closeDependencies();
   closeViewMenu();
+  closeCellMenu();
   setBusy(true, "Reading…");
   // Captured before the await: a second open of the same file must not read
   // the state the first one is about to replace.
@@ -2178,6 +2850,13 @@ async function openPath(path, dialect = { delimiter: "", encoding: "" }, { expli
     // the status bar catching up with the table, not a second sort.
     state.showHidden = false;
     state.sort = sortFromText(info.text);
+    state.dirty = false;
+    state.canUndo = false;
+    state.canRedo = false;
+    state.editing = null;
+    state.undoMeta = [];
+    state.redoMeta = [];
+    hideEditor();
     resetTiles();
     state.selection.row = 0;
     state.selection.col = 0;
@@ -2218,10 +2897,12 @@ async function openPath(path, dialect = { delimiter: "", encoding: "" }, { expli
     } else {
       flash(`Opened ${info.fileName}`);
     }
+    return true;
   } catch (err) {
     flash(String(err), true);
     // A recent path can point at a file that has gone since the list was made.
     if (!els.welcome.hidden) refreshRecent();
+    return false;
   } finally {
     setBusy(false);
   }
@@ -2242,11 +2923,20 @@ async function chooseFile() {
   setBusy(false);
 }
 
-function closeWorkbook() {
+async function closeWorkbook() {
+  if (!(await confirmDiscardChanges())) return false;
   // A position still waiting to be written belongs to the file being closed.
   flushViewSave();
   closeDependencies();
   closeViewMenu();
+  closeCellMenu();
+  state.editing = null;
+  hideEditor();
+  state.dirty = false;
+  state.canUndo = false;
+  state.canRedo = false;
+  state.undoMeta = [];
+  state.redoMeta = [];
   state.info = null;
   state.text = { delimiter: "", encoding: "" };
   state.headerRow = null;
@@ -2279,6 +2969,8 @@ function closeWorkbook() {
 
 async function exportOds() {
   if (!state.info) return;
+  await settleEdit();
+  if (state.busy) return;
   setBusy(true, "Exporting…");
   try {
     const summary = await invoke("export_ods", { destination: null });
@@ -2413,6 +3105,7 @@ function updateTextBar() {
   els.textbar.hidden = !text;
   // Only a text table has a row to pin, so only its row numbers invite a click.
   els.viewer.classList.toggle("is-text", Boolean(text));
+  updateSaveButton();
   if (!text) {
     els.textDetected.textContent = "";
     els.textHint.hidden = true;
@@ -2422,10 +3115,14 @@ function updateTextBar() {
     els.btnFileOrder.hidden = true;
     els.btnFileOrder.disabled = true;
     els.btnSaveUtf8.disabled = true;
+    els.btnSaveUtf8.title = "";
     return;
   }
   els.btnSaveUtf8.hidden = text.encoding === "UTF-8";
-  els.btnSaveUtf8.disabled = state.busy || !canSaveUtf8();
+  els.btnSaveUtf8.disabled = state.busy || !canSaveUtf8() || state.dirty;
+  els.btnSaveUtf8.title = state.dirty
+    ? "Save or discard your changes before writing a UTF-8 copy."
+    : "Save a decoded UTF-8 copy; the original file is left untouched.";
   els.textDelimiter.value = state.text.delimiter;
   els.textEncoding.value = state.text.encoding;
   const row = pinnedRow();
@@ -2444,7 +3141,12 @@ function updateTextBar() {
  * read with. The original is left alone; the backend asks for a new name.
  */
 async function saveUtf8Copy() {
-  if (!canSaveUtf8() || state.busy) return;
+  await settleEdit();
+  if (state.busy || !canSaveUtf8()) return;
+  if (state.dirty) {
+    flash("Save or discard your changes before writing a UTF-8 copy.", true);
+    return;
+  }
   setBusy(true, "Saving a UTF-8 copy…");
   try {
     const summary = await invoke("save_utf8_copy", { destination: null });
@@ -2461,7 +3163,7 @@ async function saveUtf8Copy() {
 /** Re-read the open text file with the delimiter and encoding now selected. */
 async function applyTextDialect() {
   if (!state.info || !state.info.text) return;
-  await openPath(
+  const opened = await openPath(
     state.info.path,
     {
       delimiter: els.textDelimiter.value,
@@ -2471,6 +3173,8 @@ async function applyTextDialect() {
     // open leave the store alone.
     { explicit: true }
   );
+  // A cancelled or failed re-read leaves the selects showing the old choice.
+  if (!opened) updateTextBar();
 }
 
 /**
@@ -2547,6 +3251,11 @@ function joinList(items) {
  * part that stops someone assuming the viewer would have offered to run them.
  */
 function updateStatusNote() {
+  if (isTextTable() && state.dirty) {
+    els.statusNote.hidden = false;
+    els.statusNote.textContent = "Unsaved changes — Ctrl+S to save";
+    return;
+  }
   const trust = state.info && state.info.trust;
   const macros = Boolean(trust && trust.detail.macros === true);
   els.statusNote.hidden = !macros;
@@ -3166,8 +3875,86 @@ function initEvents() {
   els.textDelimiter.addEventListener("change", applyTextDialect);
   els.textEncoding.addEventListener("change", applyTextDialect);
   els.textHeader.addEventListener("change", applyHeaderInput);
+  els.btnSaveText.addEventListener("click", saveTextFile);
   els.btnSaveUtf8.addEventListener("click", saveUtf8Copy);
   els.btnFileOrder.addEventListener("click", restoreFileOrder);
+
+  // The inline editor floats over the grid: typing grows its box, and leaving
+  // it any other way than Enter/Tab/Escape commits what was typed.
+  els.cellEditor.addEventListener("input", () => {
+    placeEditor();
+    updateSaveButton();
+  });
+  els.cellEditor.addEventListener("blur", () => {
+    if (state.editing) commitEdit();
+  });
+
+  // The cell menu acts on the selected cell of a delimited text file.
+  els.cellMenu.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      stepCellMenu(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      stepCellMenu(-1);
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      event.stopPropagation();
+      const items = [...els.cellMenu.querySelectorAll(".menu-item")].filter(
+        (item) => !item.disabled
+      );
+      const target = event.key === "Home" ? items[0] : items[items.length - 1];
+      if (target) target.focus();
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      closeCellMenu();
+    }
+  });
+  els.cellMenu.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-action]");
+    if (!item || item.disabled) return;
+    const action = item.dataset.action;
+    closeCellMenu();
+    if (action === "insert-row-above") textInsertRow(false);
+    else if (action === "insert-row-below") textInsertRow(true);
+    else if (action === "delete-row") textDeleteRow();
+    else if (action === "insert-col-left") textInsertColumn(false);
+    else if (action === "insert-col-right") textInsertColumn(true);
+    else if (action === "delete-col") textDeleteColumn();
+    else if (action === "clear-cell") clearSelectedCell();
+    else if (action === "undo") undoTextEdit();
+    else if (action === "redo") redoTextEdit();
+  });
+  document.addEventListener("mousedown", (event) => {
+    if (els.cellMenu.hidden) return;
+    if (event.target instanceof Element && event.target.closest("#cell-menu")) return;
+    closeCellMenu();
+  });
+  window.addEventListener("blur", () => closeCellMenu());
+  els.cells.addEventListener("dblclick", (event) => {
+    if (!isTextTable()) return;
+    event.preventDefault();
+    const { row, col } = cellFromPoint(event);
+    startEdit(row, col);
+  });
+  els.body.addEventListener("contextmenu", async (event) => {
+    if (event.target === els.cellEditor) return;
+    if (!isTextTable()) return;
+    event.preventDefault();
+    if (!canEditCell()) {
+      const reason = editBlockReason();
+      if (reason) flash(reason, true);
+      return;
+    }
+    const clientX = event.clientX;
+    const clientY = event.clientY;
+    if (state.editing) await settleEdit();
+    if (!canEditCell()) return;
+    const { row, col } = cellFromPoint({ clientX, clientY });
+    openCellMenu(row, col, clientX, clientY);
+  });
   // Any row number can be the header: pointing at the row is how a table with
   // a title above its column names is fixed. Clicking the pin again releases it.
   // A seam stands where a hidden run was collapsed away: clicking it shows the
@@ -3218,6 +4005,8 @@ function initEvents() {
   els.body.addEventListener(
     "scroll",
     () => {
+      if (state.editing) commitEdit();
+      if (!els.cellMenu.hidden) closeCellMenu();
       scheduleRender();
       scheduleViewSave();
     },
@@ -3225,6 +4014,7 @@ function initEvents() {
   );
   window.addEventListener("resize", () => {
     layoutSheet();
+    if (state.editing) placeEditor();
     scheduleRender();
   });
 
@@ -3264,7 +4054,48 @@ function initEvents() {
   }
 }
 
+function onCellEditorKeyDown(event) {
+  if (!state.editing || event.isComposing) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    cancelEdit();
+    return;
+  }
+  if (event.key === "Enter" && event.altKey) {
+    event.preventDefault();
+    const editor = els.cellEditor;
+    editor.setRangeText("\n", editor.selectionStart, editor.selectionEnd, "end");
+    placeEditor();
+    return;
+  }
+  if (event.key === "Enter" || event.key === "Tab") {
+    event.preventDefault();
+    const dr = event.key === "Enter" ? (event.shiftKey ? -1 : 1) : 0;
+    const dc = event.key === "Tab" ? (event.shiftKey ? -1 : 1) : 0;
+    commitEdit().then((result) => {
+      if (!result || !state.info || state.busy) return;
+      const row = Number.isInteger(result.row) ? result.row : state.selection.row;
+      const col = Number.isInteger(result.col) ? result.col : state.selection.col;
+      select(row + dr, col + dc, { scrollIntoView: true });
+    });
+  }
+}
+
 function onKeyDown(event) {
+  // Saving applies to the file wherever the focus is, including the editor.
+  if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    if (isTextTable()) saveTextFile();
+    else if (state.info) {
+      flash("Spreadsheets open read-only; use Export to ODS to write a copy.", true);
+    }
+    return;
+  }
+  if (event.target === els.cellEditor) {
+    onCellEditorKeyDown(event);
+    return;
+  }
   // A field in the chrome owns its keys: typing a row number must not also
   // move the selection, and Ctrl+C in one must copy its text.
   const field = event.target instanceof HTMLElement && event.target.closest("input, select, textarea");
@@ -3272,6 +4103,7 @@ function onKeyDown(event) {
     // The menu hands the focus back to its button only when it had it: Escape
     // pressed while reading the grid should not pull the focus off it.
     closeViewMenu({ focusButton: els.viewMenu.contains(document.activeElement) });
+    closeCellMenu();
     closeUpdateConfirm();
     closeSettings();
     closeTrust();
@@ -3291,6 +4123,12 @@ function onKeyDown(event) {
   }
   if (field) return;
   if (!state.info || !els.settings.hidden || !els.trust.hidden) return;
+  if (!els.cellMenu.hidden) {
+    // The menu's own handler walks its items; Enter and Space activate the
+    // focused button natively, so they must not become grid commands.
+    if (event.key === "Enter" || event.key === " ") return;
+    closeCellMenu();
+  }
   if (event.ctrlKey && event.key.toLowerCase() === "o") {
     event.preventDefault();
     chooseFile();
@@ -3325,6 +4163,48 @@ function onKeyDown(event) {
     return;
   }
 
+  if (isTextTable()) {
+    if (event.ctrlKey && !event.metaKey && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === "z" && event.shiftKey) {
+        event.preventDefault();
+        redoTextEdit();
+        return;
+      }
+      if (key === "z") {
+        event.preventDefault();
+        undoTextEdit();
+        return;
+      }
+      if (key === "y") {
+        event.preventDefault();
+        redoTextEdit();
+        return;
+      }
+    }
+    if (
+      (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      if (canEditCell()) {
+        const { row, col } = state.selection;
+        const box = cellClientBox(row, col);
+        openCellMenu(row, col, box.left + 8, box.bottom);
+      } else {
+        const reason = editBlockReason();
+        if (reason) flash(reason, true);
+      }
+      return;
+    }
+    if (event.key === "F2") {
+      event.preventDefault();
+      startEdit(state.selection.row, state.selection.col);
+      return;
+    }
+  }
+
   const { row, col } = state.selection;
   // A page is however many rows fit between the top of the body and its
   // bottom now, which varies with the heights the sheet gave them.
@@ -3354,6 +4234,23 @@ function onKeyDown(event) {
     Home: [row, 0],
     End: [row, Math.max(realCols() - 1, 0)],
   };
+  if (isTextTable() && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      startEdit(row, col);
+      return;
+    }
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      clearSelectedCell();
+      return;
+    }
+    if (event.key.length === 1 && !event.isComposing) {
+      event.preventDefault();
+      startEdit(row, col, { initial: event.key });
+      return;
+    }
+  }
   const move = movements[event.key];
   if (!move) return;
   event.preventDefault();
@@ -3366,8 +4263,39 @@ function onKeyDown(event) {
   select(move[0], move[1], { scrollIntoView: true });
 }
 
+let closePromptOpen = false;
+
+/** Ask before the window closes over edits that have not been saved. */
+function installCloseGuard() {
+  const api = T && T.window;
+  if (!api || typeof api.getCurrentWindow !== "function") return;
+  let current;
+  try {
+    current = api.getCurrentWindow();
+  } catch {
+    return;
+  }
+  if (!current || typeof current.onCloseRequested !== "function") return;
+  current
+    .onCloseRequested(async (event) => {
+      if (closePromptOpen) {
+        event.preventDefault();
+        return;
+      }
+      closePromptOpen = true;
+      try {
+        await settleEdit();
+        if (!(await confirmDiscardChanges())) event.preventDefault();
+      } finally {
+        closePromptOpen = false;
+      }
+    })
+    .catch(() => {});
+}
+
 async function init() {
   initEvents();
+  installCloseGuard();
   await refreshRecent();
   try {
     const path = await invoke("initial_file");

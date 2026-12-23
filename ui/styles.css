@@ -203,8 +203,16 @@ body {
   font-size: 12px;
 }
 
-.textbar-action {
+/* Saving acts on the file, so the buttons sit together at the far end of the
+   bar rather than among the choices that decide how it is read. */
+.textbar-actions {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.textbar-action {
   padding: 4px 10px;
   font-size: 12px;
 }
@@ -363,6 +371,16 @@ body {
   height: 1px;
   margin: 4px 6px;
   background: var(--line);
+}
+
+/* The cell menu opens at the pointer, not under a button, so it is placed
+   against the window rather than a toolbar anchor. */
+.menu.cell-menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  min-width: 224px;
+  z-index: 40;
 }
 
 .btn-icon {
@@ -830,6 +848,44 @@ body.is-resizing {
 .cells {
   position: relative;
   /* Sized to the whole sheet so the scrollbars are real. */
+}
+
+/* The cell editor floats over the body without taking part in its scroll:
+   its textarea is positioned in viewport coordinates, so typing does not move
+   the sheet and larger text can be drawn past the cell without reflowing it. */
+.editor-layer {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.cell-editor {
+  position: absolute;
+  display: block;
+  margin: 0;
+  padding: 1px 5px;
+  border: 2px solid #0f6fd1;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: #ffffff;
+  color: var(--cell-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+  box-shadow: 0 2px 10px rgba(15, 111, 209, 0.22);
+  -webkit-user-select: text;
+  user-select: text;
+  pointer-events: auto;
+  z-index: 7;
 }
 
 .cell {

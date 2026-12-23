@@ -13,6 +13,7 @@ mod ods_export;
 mod ods_formats;
 mod recent;
 mod sheet_layout;
+mod text_edit;
 mod text_export;
 mod text_prefs;
 mod text_table;
@@ -462,7 +463,16 @@ fn sort_text_rows(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.with_workbook_mut(|wb| wb.sort_text(sheet, header_row, column, descending))??;
+    state.with_workbook_mut(|wb| {
+        if wb.text.as_ref().is_some_and(|text| text.dirty) {
+            return Err("Save or discard your changes before sorting this table.".to_string());
+        }
+        wb.sort_text(sheet, header_row, column, descending)?;
+        if let Some(text) = wb.text.as_mut() {
+            text.history.clear();
+        }
+        Ok(())
+    })??;
     // The order is a view of the file, but one worth coming back to: it is kept
     // beside the dialect and the header row, on the same terms.
     let Ok(directory) = app.path().app_local_data_dir() else {
@@ -522,6 +532,194 @@ fn restore_text_order(
         }
     }
     Ok(moved)
+}
+
+/// Forget the order remembered for the open file, after an edit put the table
+/// back in file order.
+fn forget_remembered_sort(app: &tauri::AppHandle, state: &State<'_, AppState>) {
+    let Ok(directory) = app.path().app_local_data_dir() else {
+        return;
+    };
+    if let Ok(path) = state.with_workbook(|wb| wb.path.clone()) {
+        text_prefs::forget_sort(&directory, Path::new(&path));
+    }
+}
+
+#[tauri::command]
+fn set_text_cell(
+    sheet: usize,
+    row: usize,
+    col: usize,
+    value: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextMutation, String> {
+    let mutation =
+        state.with_workbook_mut(|wb| text_edit::set_cell(wb, sheet, row, col, &value))??;
+    if mutation.sort_cleared {
+        forget_remembered_sort(&app, &state);
+    }
+    Ok(mutation)
+}
+
+#[tauri::command]
+fn insert_text_row(
+    sheet: usize,
+    row: usize,
+    below: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextMutation, String> {
+    let mutation = state.with_workbook_mut(|wb| text_edit::insert_row(wb, sheet, row, below))??;
+    if mutation.sort_cleared {
+        forget_remembered_sort(&app, &state);
+    }
+    Ok(mutation)
+}
+
+#[tauri::command]
+fn delete_text_row(
+    sheet: usize,
+    row: usize,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextMutation, String> {
+    let mutation = state.with_workbook_mut(|wb| text_edit::delete_row(wb, sheet, row))??;
+    if mutation.sort_cleared {
+        forget_remembered_sort(&app, &state);
+    }
+    Ok(mutation)
+}
+
+#[tauri::command]
+fn insert_text_column(
+    sheet: usize,
+    row: usize,
+    col: usize,
+    right: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextMutation, String> {
+    let mutation =
+        state.with_workbook_mut(|wb| text_edit::insert_col(wb, sheet, row, col, right))??;
+    if mutation.sort_cleared {
+        forget_remembered_sort(&app, &state);
+    }
+    Ok(mutation)
+}
+
+#[tauri::command]
+fn delete_text_column(
+    sheet: usize,
+    row: usize,
+    col: usize,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextMutation, String> {
+    let mutation = state.with_workbook_mut(|wb| text_edit::delete_col(wb, sheet, row, col))??;
+    if mutation.sort_cleared {
+        forget_remembered_sort(&app, &state);
+    }
+    Ok(mutation)
+}
+
+#[tauri::command]
+fn undo_text_edit(
+    sheet: usize,
+    row: usize,
+    col: usize,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextMutation, String> {
+    let mutation = state.with_workbook_mut(|wb| text_edit::undo(wb, sheet, row, col))??;
+    if mutation.sort_cleared {
+        forget_remembered_sort(&app, &state);
+    }
+    Ok(mutation)
+}
+
+#[tauri::command]
+fn redo_text_edit(
+    sheet: usize,
+    row: usize,
+    col: usize,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextMutation, String> {
+    let mutation = state.with_workbook_mut(|wb| text_edit::redo(wb, sheet, row, col))??;
+    if mutation.sort_cleared {
+        forget_remembered_sort(&app, &state);
+    }
+    Ok(mutation)
+}
+
+/// Write the open delimited text table back to its own file.
+#[tauri::command]
+async fn save_text_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<text_edit::TextSaveSummary, String> {
+    let (path, shape, rows, dirty) = state.with_workbook(|wb| {
+        let text = wb
+            .text
+            .as_ref()
+            .ok_or_else(|| "Only a delimited text file can be saved.".to_string())?;
+        if wb.truncated {
+            return Err(
+                "This table was only partly loaded, so saving it would drop the rest of the file."
+                    .to_string(),
+            );
+        }
+        if text.undecodable {
+            return Err("Choose the right encoding before saving this file.".to_string());
+        }
+        let shape = text.shape.ok_or_else(|| {
+            "This file's layout is not known, so it cannot be written back.".to_string()
+        })?;
+        if wb
+            .sheets
+            .first()
+            .is_some_and(|sheet| sheet.original_order.is_some())
+        {
+            return Err("Put the table back in file order before saving.".to_string());
+        }
+        let rows = wb
+            .sheets
+            .first()
+            .map(|sheet| sheet.rows.clone())
+            .unwrap_or_default();
+        Ok::<_, String>((PathBuf::from(&wb.path), shape, rows, text.dirty))
+    })??;
+
+    if !dirty {
+        let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        return Ok(text_edit::TextSaveSummary {
+            path: path.display().to_string(),
+            bytes,
+        });
+    }
+
+    let target = path.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        text_edit::save_in_place(&path, &shape, &rows)
+    })
+    .await
+    .map_err(|error| format!("Save failed: {error}"))??;
+
+    state.with_workbook_mut(|wb| {
+        wb.file_size = bytes;
+        if let Some(text) = wb.text.as_mut() {
+            text.dirty = false;
+        }
+    })?;
+    if let Ok(directory) = app.path().app_local_data_dir() {
+        text_prefs::refresh_stamp(&directory, &target);
+        view_prefs::refresh_stamp(&directory, &target);
+    }
+    Ok(text_edit::TextSaveSummary {
+        path: target.display().to_string(),
+        bytes,
+    })
 }
 
 /// The column name stored with an order: one line, and short enough that a
@@ -852,6 +1050,14 @@ fn main() {
             cell_dependencies,
             sort_text_rows,
             restore_text_order,
+            set_text_cell,
+            insert_text_row,
+            delete_text_row,
+            insert_text_column,
+            delete_text_column,
+            undo_text_edit,
+            redo_text_edit,
+            save_text_file,
             association_status,
             install_associations,
             remove_associations,

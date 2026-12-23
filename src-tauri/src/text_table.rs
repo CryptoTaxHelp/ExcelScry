@@ -20,13 +20,26 @@ use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::model::{Cell, LoadedWorkbook, SheetData, SheetFormats, TextInfo};
+use crate::text_edit::TextHistory;
 use crate::trust::{Trust, TrustReport};
 use crate::workbook::{format_label, MAX_CELLS};
 
 /// The reader's own sheet limits, so a text file cannot describe more than a
 /// workbook could.
-const MAX_ROWS: usize = 1_048_576;
-const MAX_COLS: usize = 16_384;
+pub(crate) const MAX_ROWS: usize = 1_048_576;
+pub(crate) const MAX_COLS: usize = 16_384;
+
+/// The file-level facts an editor needs to write a table back the way it was
+/// read: the delimiter between fields, the encoding the bytes are in, whether
+/// a byte order mark led the file, and the line endings between records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextShape {
+    pub delimiter: u8,
+    pub encoding: Encoding,
+    pub bom: bool,
+    pub line_ending: &'static str,
+    pub trailing_newline: bool,
+}
 
 /// How much of the first record is inspected when choosing a delimiter.
 const SNIFF_BYTES: usize = 8 * 1024;
@@ -333,6 +346,21 @@ pub fn load_with(
         }
     };
 
+    let line_ending = table.line_ending.unwrap_or("\n");
+    let trailing_newline = table.trailing_newline;
+    let bom = matches!(
+        (byte_order_mark, encoding),
+        (Some(Bom::Utf8), Encoding::Utf8)
+            | (Some(Bom::Utf16Le), Encoding::Utf16Le)
+            | (Some(Bom::Utf16Be), Encoding::Utf16Be)
+    );
+    let shape = TextShape {
+        delimiter,
+        encoding,
+        bom,
+        line_ending,
+        trailing_newline,
+    };
     let used_cells = table
         .rows
         .iter()
@@ -379,6 +407,9 @@ pub fn load_with(
             // `text_prefs`; a fresh parse knows nothing of either.
             header_row: None,
             sort: None,
+            shape: Some(shape),
+            dirty: false,
+            history: TextHistory::default(),
         }),
     })
 }
@@ -396,6 +427,14 @@ struct Table {
     /// Whether the record being built has seen a delimiter or any content, so
     /// a trailing newline is not mistaken for another record.
     open: bool,
+    /// The first record terminator seen, which becomes the file's line ending
+    /// when the table is written back.
+    line_ending: Option<&'static str>,
+    /// Whether the bytes read so far ended on a record terminator.
+    trailing_newline: bool,
+    /// Set while the line ending in `line_ending` came from a pending `\r`, so
+    /// a following `\n` can turn it into `\r\n`.
+    cr_may_continue: bool,
 }
 
 /// Parse a stream of delimited records.
@@ -408,6 +447,9 @@ fn parse<R: Read>(mut reader: R, delimiter: u8, budget: usize) -> std::io::Resul
         truncated: false,
         undecodable: false,
         open: false,
+        line_ending: None,
+        trailing_newline: false,
+        cr_may_continue: false,
     };
     let mut buffer = vec![0u8; 64 * 1024];
     let mut quoted = false;
@@ -428,9 +470,14 @@ fn parse<R: Read>(mut reader: R, delimiter: u8, budget: usize) -> std::io::Resul
             if skip_lf {
                 skip_lf = false;
                 if byte == b'\n' {
+                    if table.cr_may_continue {
+                        table.line_ending = Some("\r\n");
+                        table.cr_may_continue = false;
+                    }
                     index += 1;
                     continue;
                 }
+                table.cr_may_continue = false;
             }
 
             if quoted {
@@ -458,6 +505,7 @@ fn parse<R: Read>(mut reader: R, delimiter: u8, budget: usize) -> std::io::Resul
                     quoted = true;
                     at_field_start = false;
                     table.open = true;
+                    table.trailing_newline = false;
                 }
                 b if b == delimiter => {
                     if !table.push_field() {
@@ -466,19 +514,28 @@ fn parse<R: Read>(mut reader: R, delimiter: u8, budget: usize) -> std::io::Resul
                     }
                     at_field_start = true;
                     table.open = true;
+                    table.trailing_newline = false;
                 }
                 b'\n' | b'\r' => {
                     if !table.push_row() {
                         return Ok(table);
                     }
+                    if table.line_ending.is_none() {
+                        table.line_ending = Some(if byte == b'\n' { "\n" } else { "\r" });
+                        table.cr_may_continue = byte == b'\r';
+                    } else if byte == b'\r' {
+                        table.cr_may_continue = false;
+                    }
                     at_field_start = true;
                     table.open = false;
+                    table.trailing_newline = true;
                     skip_lf = byte == b'\r';
                 }
                 b => {
                     table.field.push(b);
                     at_field_start = false;
                     table.open = true;
+                    table.trailing_newline = false;
                 }
             }
             index += 1;
@@ -489,6 +546,7 @@ fn parse<R: Read>(mut reader: R, delimiter: u8, budget: usize) -> std::io::Resul
     // one that does has nothing left to add.
     if table.open || !table.field.is_empty() {
         table.push_row();
+        table.trailing_newline = false;
     }
     Ok(table)
 }

@@ -346,6 +346,31 @@ pub fn remember_header(directory: &Path, path: &Path, header_row: Option<usize>)
     let _ = write(directory, &store);
 }
 
+/// Bring an entry's file stamp up to date after this app rewrote the file.
+///
+/// Saving changes the file's length and modification time without being a
+/// different file, so the choices that belong to it — dialect, header row and
+/// order — must not be dropped on the next open just because the bytes changed.
+pub fn refresh_stamp(directory: &Path, path: &Path) {
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = read(directory);
+    let key = key(path);
+    if !store.files.contains_key(&key) {
+        return;
+    }
+    match Stamp::of(path) {
+        Some(stamp) => {
+            if let Some(stored) = store.files.get_mut(&key) {
+                stored.stamp = Some(stamp);
+            }
+        }
+        None => {
+            store.files.remove(&key);
+        }
+    }
+    let _ = write(directory, &store);
+}
+
 /// The key a file is remembered under.
 ///
 /// Canonical where the filesystem can say, so the same file opened through
@@ -825,6 +850,29 @@ mod tests {
         let dialect = resolve(Dialect::default(), &Entry::default(), false);
         assert_eq!(dialect.delimiter, None);
         assert_eq!(dialect.encoding, None);
+    }
+
+    #[test]
+    fn refreshing_the_stamp_keeps_choices_after_our_own_save() {
+        let dir = directory("refresh");
+        let path = file(&dir, "report.csv");
+        remember_sort(&dir, &path, by_units());
+        remember_header(&dir, &path, Some(1));
+
+        std::fs::write(&path, b"a;b\nc;d\ne;f\n").expect("the saved contents");
+        refresh_stamp(&dir, &path);
+
+        let entry = lookup(&dir, &path);
+        assert_eq!(entry.sort, Some(by_units()));
+        assert_eq!(entry.header_row, Some(Some(1)));
+    }
+
+    #[test]
+    fn refreshing_a_file_that_was_never_remembered_writes_nothing() {
+        let dir = directory("refresh-none");
+        let path = file(&dir, "raw.csv");
+        refresh_stamp(&dir, &path);
+        assert!(read(&dir).files.is_empty());
     }
 
     #[test]
