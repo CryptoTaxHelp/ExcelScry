@@ -207,7 +207,13 @@ const PREFETCH_COLS = 1;
 // --------------------------------------------------------------------------
 
 const state = {
+  /** What is open: `spreadsheet`, `document`, `okf`, or null. */
+  fileKind: null,
   info: null,
+  /** The open OpenDocument text, presentation or drawing, when one is. */
+  document: null,
+  /** The open OKF concept or bundle: `{ info, page, history, filter }`. */
+  okf: null,
   sheet: 0,
   /** tile key -> { data } where data[row][col] is [kind, display] or null */
   tiles: new Map(),
@@ -262,7 +268,23 @@ const els = {
   welcomeRecent: document.getElementById("welcome-recent"),
   welcomeRecentList: document.getElementById("welcome-recent-list"),
   viewer: document.getElementById("viewer"),
+  docview: document.getElementById("docview"),
+  docPaper: document.getElementById("doc-paper"),
+  okfview: document.getElementById("okfview"),
+  okfSide: document.getElementById("okf-side"),
+  okfSideKind: document.getElementById("okf-side-kind"),
+  okfSideTitle: document.getElementById("okf-side-title"),
+  okfSideDesc: document.getElementById("okf-side-desc"),
+  okfSideFacts: document.getElementById("okf-side-facts"),
+  okfSideWarnings: document.getElementById("okf-side-warnings"),
+  okfFilter: document.getElementById("okf-filter"),
+  okfNav: document.getElementById("okf-nav"),
+  okfScroll: document.getElementById("okf-scroll"),
+  okfPaper: document.getElementById("okf-paper"),
+  okfPath: document.getElementById("okf-path"),
+  btnOkfBack: document.getElementById("btn-okf-back"),
   dropOverlay: document.getElementById("drop-overlay"),
+  readout: document.getElementById("readout"),
   cols: document.getElementById("cols"),
   rows: document.getElementById("rows"),
   body: document.getElementById("body"),
@@ -297,6 +319,8 @@ const els = {
   trust: document.getElementById("trust"),
   btnOpen: document.getElementById("btn-open"),
   btnOpen2: document.getElementById("btn-open-2"),
+  btnOpenFolder: document.getElementById("btn-open-folder"),
+  btnOpenFolder2: document.getElementById("btn-open-folder-2"),
   btnExport: document.getElementById("btn-export"),
   btnReload: document.getElementById("btn-reload"),
   btnHidden: document.getElementById("btn-hidden"),
@@ -338,6 +362,7 @@ const els = {
   freezeCorner: document.getElementById("freeze-corner-pane"),
   freezeCornerCells: document.getElementById("freeze-corner-cells"),
   assocFacts: document.getElementById("assoc-facts"),
+  formatFacts: document.getElementById("format-facts"),
 };
 
 // --------------------------------------------------------------------------
@@ -522,8 +547,10 @@ function setBusy(busy, message) {
   state.busy = busy;
   els.btnOpen.disabled = busy;
   els.btnOpen2.disabled = busy;
-  els.btnExport.disabled = busy || !state.info;
-  els.btnReload.disabled = busy || !state.info;
+  els.btnOpenFolder.disabled = busy;
+  els.btnOpenFolder2.disabled = busy;
+  els.btnExport.disabled = busy || state.fileKind !== "spreadsheet" || !state.info;
+  els.btnReload.disabled = busy || !activeFile();
   els.btnSaveUtf8.disabled = busy || !canSaveUtf8() || state.dirty;
   // A menu that is open across a read would be acting on a file that is gone.
   if (busy) {
@@ -533,6 +560,7 @@ function setBusy(busy, message) {
   updateSaveButton();
   updateViewMenu();
   updateFileOrderButton();
+  if (state.fileKind === "okf" && state.okf) updateOkfChrome();
   document.body.style.cursor = busy ? "progress" : "";
   if (message) flash(message);
 }
@@ -1000,7 +1028,7 @@ const firstEnabledMenuItem = () =>
  * much is hidden, and whether there is a freeze at all.
  */
 function updateViewMenu() {
-  const open = Boolean(state.info) && !state.busy;
+  const open = state.fileKind === "spreadsheet" && Boolean(state.info) && !state.busy;
   els.btnView.disabled = !open;
 
   const rows = runCount(hiddenRowRunsOf());
@@ -2811,12 +2839,68 @@ async function openPath(path, dialect = { delimiter: "", encoding: "" }, { expli
   // the state the first one is about to replace.
   const previousHeader = state.info && state.info.path === path ? state.headerRow : undefined;
   try {
-    const info = await invoke("open_workbook", {
+    const outcome = await invoke("open_file", {
       path,
       delimiter: dialect.delimiter || null,
       encoding: dialect.encoding || null,
       dialectExplicit: explicit,
     });
+    const kind = outcome && outcome.kind;
+    const info = outcome && outcome.info;
+    if (!kind || !info) throw new Error("The file reader returned nothing.");
+
+    if (kind === "document") {
+      leaveSpreadsheetView();
+      state.fileKind = "document";
+      state.document = info;
+      state.okf = null;
+      els.okfview.hidden = true;
+      els.okfPaper.replaceChildren();
+      els.okfNav.replaceChildren();
+      els.okfFilter.value = "";
+      els.welcome.hidden = true;
+      els.viewer.hidden = true;
+      els.docview.hidden = false;
+      renderDocument(info);
+      updateStatus();
+      updateHiddenButton();
+      if (info.truncated) {
+        flash("Very large document: only the first part was read.", true);
+      } else {
+        flash(`Opened ${info.fileName}`);
+      }
+      return true;
+    }
+
+    if (kind === "okf") {
+      leaveSpreadsheetView();
+      state.fileKind = "okf";
+      state.document = null;
+      state.okf = null;
+      els.docview.hidden = true;
+      els.docPaper.replaceChildren();
+      els.welcome.hidden = true;
+      els.viewer.hidden = true;
+      els.okfview.hidden = false;
+      showOkf(info);
+      updateStatus();
+      updateHiddenButton();
+      flash(`Opened ${info.fileName || info.title}`);
+      return true;
+    }
+
+    if (kind !== "workbook") throw new Error("Unsupported file kind.");
+
+    state.fileKind = "spreadsheet";
+    state.document = null;
+    state.okf = null;
+    els.docview.hidden = true;
+    els.okfview.hidden = true;
+    els.docPaper.replaceChildren();
+    els.okfPaper.replaceChildren();
+    els.okfNav.replaceChildren();
+    els.okfFilter.value = "";
+
     state.info = info;
     state.text = { delimiter: dialect.delimiter, encoding: dialect.encoding };
     // A choice remembered from an earlier open comes back from the Rust side
@@ -2923,6 +3007,54 @@ async function chooseFile() {
   setBusy(false);
 }
 
+async function chooseFolder() {
+  setBusy(true);
+  try {
+    const path = await invoke("pick_folder");
+    if (path) {
+      setBusy(false);
+      await openPath(path);
+      return;
+    }
+  } catch (err) {
+    flash(String(err), true);
+  }
+  setBusy(false);
+}
+
+/**
+ * Drop the spreadsheet view's state when a document or OKF page replaces it.
+ * The grid's panels, editor and frozen panes belong to the file being closed.
+ */
+function leaveSpreadsheetView() {
+  state.info = null;
+  state.text = { delimiter: "", encoding: "" };
+  state.headerRow = null;
+  state.sort = null;
+  state.showHidden = false;
+  state.dirty = false;
+  state.canUndo = false;
+  state.canRedo = false;
+  state.editing = null;
+  state.undoMeta = [];
+  state.redoMeta = [];
+  state.widths = {};
+  hideEditor();
+  resetTiles();
+  els.frozenViewport.hidden = true;
+  els.frozenCorner.hidden = true;
+  els.frozen.innerHTML = "";
+  for (const pane of [els.freezeTop, els.freezeLeft, els.freezeCorner]) pane.hidden = true;
+  els.freezeColsHead.hidden = true;
+  els.freezeRowsHead.hidden = true;
+  for (const cells of [els.freezeTopCells, els.freezeLeftCells, els.freezeCornerCells]) {
+    cells.innerHTML = "";
+  }
+  els.viewer.hidden = true;
+  els.cells.innerHTML = "";
+  updateTextBar();
+}
+
 async function closeWorkbook() {
   if (!(await confirmDiscardChanges())) return false;
   // A position still waiting to be written belongs to the file being closed.
@@ -2938,6 +3070,9 @@ async function closeWorkbook() {
   state.undoMeta = [];
   state.redoMeta = [];
   state.info = null;
+  state.fileKind = null;
+  state.document = null;
+  state.okf = null;
   state.text = { delimiter: "", encoding: "" };
   state.headerRow = null;
   // The widths belonged to the file that is being closed; the next open brings
@@ -2960,15 +3095,26 @@ async function closeWorkbook() {
   closeTrust();
   resetTiles();
   els.viewer.hidden = true;
+  els.docview.hidden = true;
+  els.okfview.hidden = true;
+  els.docPaper.replaceChildren();
+  els.okfPaper.replaceChildren();
+  els.okfNav.replaceChildren();
+  els.okfSideWarnings.replaceChildren();
+  els.okfFilter.value = "";
+  els.okfPath.textContent = "";
   els.welcome.hidden = false;
   els.cells.innerHTML = "";
+  els.readout.hidden = true;
+  updateHiddenButton();
   updateStatus();
+  invoke("close_workbook").catch(() => {});
   refreshRecent();
   setBusy(false);
 }
 
 async function exportOds() {
-  if (!state.info) return;
+  if (!state.info || state.fileKind !== "spreadsheet") return;
   await settleEdit();
   if (state.busy) return;
   setBusy(true, "Exporting…");
@@ -3040,7 +3186,33 @@ function updateStatus() {
   updateTrustBadge();
   updateStatusNote();
   updateFileOrderButton();
-  const info = state.info;
+  els.readout.hidden = !(state.fileKind === "spreadsheet" && state.info);
+  if (state.fileKind === "document" && state.document) {
+    const doc = state.document;
+    els.statusFile.textContent = doc.fileName || "Document";
+    const pages = Array.isArray(doc.pages) ? doc.pages.length : 0;
+    els.statusSheet.textContent =
+      pages > 1 ? `${doc.format} · ${plural(pages, "page")}` : doc.format;
+    const bits = [formatBytes(doc.fileSize)];
+    if (Number.isFinite(doc.blockCount)) bits.push(plural(doc.blockCount, "block"));
+    els.statusCells.textContent = bits.join("  ·  ");
+    return;
+  }
+  if (state.fileKind === "okf" && state.okf) {
+    const { info, page } = state.okf;
+    els.statusFile.textContent = info.fileName || info.name || "OKF";
+    const bits = [formatBytes(info.fileSize)];
+    if (info.isBundle) {
+      const active = page && page.title ? `${page.title} · ` : "";
+      els.statusSheet.textContent = `${active}${plural(info.concepts, "concept")}`;
+      bits.push(plural(info.pages.length, "page"));
+    } else {
+      els.statusSheet.textContent = info.format;
+    }
+    els.statusCells.textContent = bits.join("  ·  ");
+    return;
+  }
+  const info = state.fileKind === "spreadsheet" ? state.info : null;
   if (!info) {
     els.statusFile.textContent = "No file open";
     els.statusSheet.textContent = "—";
@@ -3256,14 +3428,16 @@ function updateStatusNote() {
     els.statusNote.textContent = "Unsaved changes — Ctrl+S to save";
     return;
   }
-  const trust = state.info && state.info.trust;
+  const file = activeFile();
+  const trust = file && file.trust;
   const macros = Boolean(trust && trust.detail.macros === true);
   els.statusNote.hidden = !macros;
   els.statusNote.textContent = macros ? "Macros present — ExcelScry will not run them" : "";
 }
 
 function updateTrustBadge() {
-  const trust = state.info && state.info.trust;
+  const file = activeFile();
+  const trust = file && file.trust;
   if (!trust) {
     els.trustBadge.hidden = true;
     return;
@@ -3311,7 +3485,8 @@ function trustValueHtml(value) {
 }
 
 function openTrust() {
-  const trust = state.info && state.info.trust;
+  const file = activeFile();
+  const trust = file && file.trust;
   if (!trust) return;
   els.trust.hidden = false;
 
@@ -3329,11 +3504,11 @@ function openTrust() {
   const notes = [];
   if (trust.hazards.length) {
     notes.push(
-      "ExcelScry only reads the cell values, so none of this has been run. Opening the workbook in Excel or LibreOffice is what would activate it."
+      "ExcelScry only reads the file's content, so none of this has been run. Opening it in Excel or LibreOffice is what would activate it."
     );
   } else if (!trust.unchecked.length) {
     notes.push(
-      "ExcelScry checked every part of this package and found no macros, links or other active content."
+      "ExcelScry checked every part of this file and found no macros, links or other active content."
     );
   }
   if (trust.unchecked.length) {
@@ -3363,6 +3538,16 @@ async function openSettings() {
   try {
     const status = await invoke("association_status");
     document.getElementById("fact-exe").textContent = status.exePath || "unknown";
+    document.getElementById("fact-menu-user").innerHTML = yesNo(
+      status.contextMenuUser,
+      "Yes",
+      "Not added"
+    );
+    document.getElementById("fact-menu-machine").innerHTML = yesNo(
+      status.contextMenuMachine,
+      "Yes (installer)",
+      "No"
+    );
     document.getElementById("fact-user").innerHTML = yesNo(
       status.userRegistered,
       "Yes",
@@ -3374,10 +3559,11 @@ async function openSettings() {
       "No"
     );
     renderExtensionFacts(status.extensions);
+    const count = (status.extensions || []).length;
     document.getElementById("assoc-note").textContent =
-      status.userRegistered || status.machineRegistered
-        ? status.contextMenuNote
-        : "ExcelScry is not registered with the shell yet, so it is not on the context menu and cannot be chosen as the default. Use “Add to context menu”.";
+      status.contextMenuUser || status.contextMenuMachine
+        ? `Added for ${count} supported formats. ${status.contextMenuNote}`
+        : "ExcelScry is not on the right-click menu yet. Use “Add to context menu” to add Open in ExcelScry for every supported format; “Remove from context menu” takes the entries out again.";
   } catch (err) {
     document.getElementById("assoc-note").textContent = String(err);
   }
@@ -3403,7 +3589,7 @@ function handlerHtml(handler, isDefault) {
  * "no handler recorded" while the registry said otherwise.
  */
 function renderExtensionFacts(extensions) {
-  for (const row of els.assocFacts.querySelectorAll("[data-extension]")) {
+  for (const row of els.formatFacts.querySelectorAll("[data-extension]")) {
     row.remove();
   }
   for (const ext of extensions || []) {
@@ -3414,7 +3600,7 @@ function renderExtensionFacts(extensions) {
     const value = document.createElement("dd");
     value.innerHTML = handlerHtml(ext.currentHandler, ext.isDefault);
     row.append(term, value);
-    els.assocFacts.append(row);
+    els.formatFacts.append(row);
   }
 }
 
@@ -3761,9 +3947,789 @@ async function installUpdate() {
 // Wiring
 // --------------------------------------------------------------------------
 
+// --------------------------------------------------------------------------
+// The open file, whatever kind it is
+// --------------------------------------------------------------------------
+
+/** The summary object of whichever kind of file is open, or null. */
+function activeFile() {
+  if (state.fileKind === "document") return state.document;
+  if (state.fileKind === "okf") return state.okf ? state.okf.info : null;
+  if (state.fileKind === "spreadsheet") return state.info;
+  return null;
+}
+
+/** A DOM element with a class and, optionally, text — never parsed as HTML. */
+function mk(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+// --------------------------------------------------------------------------
+// OpenDocument text, presentation and drawing documents (read-only)
+// --------------------------------------------------------------------------
+
+const DOC_ALIGN = new Set(["left", "center", "right", "justify"]);
+const DOC_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const DOC_IMAGE_PREFIX = /^data:image\/(?:png|jpeg|gif|webp|bmp);base64,/;
+
+function docPlainText(block) {
+  if (!block || !Array.isArray(block.spans)) return "";
+  return block.spans.map((span) => (span && typeof span.text === "string" ? span.text : "")).join("");
+}
+
+function docSpanNode(span) {
+  const text = span && typeof span.text === "string" ? span.text : "";
+  const href = span && span.link ? webLink(span.link) : "";
+  const element = document.createElement(href ? "a" : "span");
+  if (href) {
+    element.className = "doc-link";
+    element.href = href;
+    element.rel = "noreferrer";
+    element.title = href;
+    element.dataset.href = href;
+  }
+  if (span.bold) element.style.fontWeight = "700";
+  if (span.italic) element.style.fontStyle = "italic";
+  const decorations = [];
+  if (span.underline) decorations.push("underline");
+  if (span.strike) decorations.push("line-through");
+  if (decorations.length) element.style.textDecoration = decorations.join(" ");
+  if (span.color && DOC_COLOR.test(span.color)) element.style.color = span.color;
+  if (span.background && DOC_COLOR.test(span.background)) {
+    element.style.backgroundColor = span.background;
+  }
+  if (span.sup || span.sub) {
+    element.style.fontSize = "0.78em";
+    element.style.verticalAlign = span.sup ? "super" : "sub";
+  }
+  element.textContent = text;
+  return element;
+}
+
+function appendDocSpans(parent, spans) {
+  for (const span of Array.isArray(spans) ? spans : []) {
+    if (!span) continue;
+    parent.append(docSpanNode(span));
+  }
+}
+
+function applyDocAlign(element, align) {
+  if (typeof align === "string" && DOC_ALIGN.has(align)) element.style.textAlign = align;
+}
+
+function renderDocBlocks(container, blocks) {
+  let counters = [];
+  for (const block of Array.isArray(blocks) ? blocks : []) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "heading") {
+      const level = clamp(Number(block.level) || 1, 1, 6);
+      const heading = mk(`h${level}`, "doc-heading");
+      applyDocAlign(heading, block.align);
+      appendDocSpans(heading, block.spans);
+      container.append(heading);
+      counters = [];
+    } else if (block.type === "paragraph") {
+      const paragraph = mk("p", "doc-p");
+      applyDocAlign(paragraph, block.align);
+      appendDocSpans(paragraph, block.spans);
+      container.append(paragraph);
+      counters = [];
+    } else if (block.type === "listItem") {
+      const level = clamp(Number(block.level) || 1, 1, 12);
+      counters.length = Math.max(counters.length, level);
+      for (let index = level; index < counters.length; index += 1) counters[index] = 0;
+      let marker;
+      if (block.ordered) {
+        const next = (counters[level - 1] || 0) + 1;
+        counters[level - 1] = next;
+        marker = `${next}.`;
+      } else {
+        counters[level - 1] = 0;
+        marker = level > 1 ? "◦" : "•";
+      }
+      const item = mk("div", "doc-li");
+      item.style.paddingLeft = `${Math.max(0, level - 1) * 22}px`;
+      const content = mk("div", "doc-li-content");
+      applyDocAlign(content, block.align);
+      appendDocSpans(content, block.spans);
+      item.append(mk("span", "doc-li-marker", marker), content);
+      container.append(item);
+    } else if (block.type === "table") {
+      const wrap = mk("div", "doc-table-wrap");
+      const table = mk("table", "doc-table");
+      const tbody = mk("tbody");
+      for (const row of Array.isArray(block.rows) ? block.rows : []) {
+        const tr = mk("tr");
+        for (const cell of Array.isArray(row) ? row : []) {
+          if (!cell || cell.covered) continue;
+          const td = mk("td", "doc-td");
+          const colspan = clamp(Number(cell.colspan) || 1, 1, 256);
+          const rowspan = clamp(Number(cell.rowspan) || 1, 1, 256);
+          if (colspan > 1) td.colSpan = colspan;
+          if (rowspan > 1) td.rowSpan = rowspan;
+          appendDocSpans(td, cell.spans);
+          tr.append(td);
+        }
+        tbody.append(tr);
+      }
+      table.append(tbody);
+      wrap.append(table);
+      container.append(wrap);
+      counters = [];
+    } else if (block.type === "image") {
+      const figure = mk("figure", "doc-figure");
+      const src = typeof block.src === "string" ? block.src : "";
+      if (DOC_IMAGE_PREFIX.test(src.slice(0, 64))) {
+        const image = mk("img", "doc-img");
+        image.src = src;
+        image.alt = typeof block.alt === "string" ? block.alt : "";
+        if (image.alt) image.title = image.alt;
+        const width = Number(block.width);
+        const height = Number(block.height);
+        if (Number.isFinite(width) && width > 0 && width <= 4096) image.width = Math.round(width);
+        if (Number.isFinite(height) && height > 0 && height <= 4096) {
+          image.height = Math.round(height);
+        }
+        figure.append(image);
+        if (image.alt) figure.append(mk("figcaption", "doc-caption", image.alt));
+      } else {
+        figure.append(
+          mk(
+            "div",
+            "doc-image-missing",
+            block.alt ? `Image: ${block.alt}` : "Image unavailable"
+          )
+        );
+      }
+      container.append(figure);
+      counters = [];
+    } else if (block.type === "rule") {
+      container.append(mk("hr", "doc-rule"));
+      counters = [];
+    }
+  }
+}
+
+function renderDocument(info) {
+  const paper = els.docPaper;
+  paper.replaceChildren();
+  const head = mk("header", "doc-head");
+  head.append(mk("div", "doc-kind", info.format || "Document"));
+  head.append(mk("h1", "doc-title", info.title || info.fileName || "Untitled"));
+  if (info.subtitle) head.append(mk("p", "doc-subtitle", String(info.subtitle)));
+  const meta = Array.isArray(info.meta) ? info.meta.filter((field) => field && field.label) : [];
+  if (meta.length) {
+    const dl = mk("dl", "doc-meta");
+    for (const field of meta) {
+      const row = mk("div");
+      row.append(mk("dt", "", String(field.label)), mk("dd", "", String(field.value ?? "")));
+      dl.append(row);
+    }
+    head.append(dl);
+  }
+  const notices = [];
+  if (info.truncated) notices.push("Only the first part of this document was read.");
+  for (const warning of Array.isArray(info.warnings) ? info.warnings : []) {
+    if (warning && !notices.includes(String(warning))) notices.push(String(warning));
+  }
+  for (const notice of notices) head.append(mk("div", "doc-notice", notice));
+  paper.append(head);
+
+  const pages = Array.isArray(info.pages) ? info.pages : [];
+  const isSlide = info.docType === "presentation" || info.docType === "drawing";
+  if (!pages.length) {
+    paper.append(mk("p", "doc-empty", "This document has no content."));
+    return;
+  }
+  let skippedTitle = false;
+  pages.forEach((page, pageIndex) => {
+    const blocks = page && Array.isArray(page.blocks) ? page.blocks : [];
+    let container;
+    if (isSlide) {
+      const section = mk("section", "doc-slide");
+      const noun = info.docType === "presentation" ? "Slide" : "Page";
+      const label = [`${noun} ${pageIndex + 1}`];
+      if (page && page.name) label.push(String(page.name));
+      section.append(mk("div", "doc-slide-label", label.join("  ·  ")));
+      container = mk("div", "doc-slide-body");
+      section.append(container);
+      paper.append(section);
+    } else {
+      container = mk("section", "doc-text-body");
+      paper.append(container);
+    }
+    if (!blocks.length) {
+      container.append(
+        mk("p", "doc-empty", isSlide || pages.length > 1 ? "This page is empty." : "This document has no text content.")
+      );
+      return;
+    }
+    let start = 0;
+    const first = blocks[0];
+    if (first && first.type === "heading") {
+      const headingText = docPlainText(first).trim();
+      if (
+        !skippedTitle &&
+        pageIndex === 0 &&
+        info.title &&
+        headingText === String(info.title).trim()
+      ) {
+        start = 1;
+        skippedTitle = true;
+      } else if (isSlide && page && page.name && headingText === String(page.name).trim()) {
+        start = 1;
+      }
+    }
+    renderDocBlocks(container, blocks.slice(start));
+    if (!container.childNodes.length) {
+      container.append(
+        mk("p", "doc-empty", isSlide ? "This page is empty." : "This document has no text content.")
+      );
+    }
+  });
+}
+
+function handleDocPaperLink(event) {
+  if (event.type === "auxclick" && event.button !== 1) return;
+  if (!(event.target instanceof Element)) return;
+  const link = event.target.closest("a.doc-link");
+  if (!link || !els.docPaper.contains(link)) return;
+  event.preventDefault();
+  const target = webLink(link.dataset.href);
+  if (target) invoke("open_link", { url: target }).catch((err) => flash(String(err), true));
+}
+
+// --------------------------------------------------------------------------
+// OKF concepts and bundles (read-only)
+// --------------------------------------------------------------------------
+
+function mdHeadingSlug(text) {
+  return [...String(text || "").toLowerCase()]
+    .map((ch) => (/[\p{L}\p{N}]/u.test(ch) ? ch : "-"))
+    .join("")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function mdPlainText(children) {
+  let out = "";
+  for (const item of Array.isArray(children) ? children : []) {
+    if (!item || typeof item !== "object") continue;
+    if (item.type === "text" || item.type === "code" || item.type === "html") {
+      out += typeof item.text === "string" ? item.text : "";
+    } else if (
+      item.type === "emphasis" ||
+      item.type === "strong" ||
+      item.type === "strikethrough" ||
+      item.type === "link"
+    ) {
+      out += mdPlainText(item.children);
+    } else if (item.type === "image") {
+      out += typeof item.alt === "string" ? item.alt : "";
+    } else if (item.type === "softBreak" || item.type === "hardBreak") {
+      out += " ";
+    }
+  }
+  return out;
+}
+
+function mdLinkNode(item) {
+  const children = Array.isArray(item.children) ? item.children : [];
+  const title = typeof item.title === "string" ? item.title : "";
+  if (typeof item.target === "string" && item.target) {
+    const anchor = mk("a", "md-link");
+    anchor.href = "#";
+    anchor.dataset.pageId = item.target;
+    anchor.title = title || `Open ${item.target}`;
+    renderMdInlines(anchor, children);
+    return anchor;
+  }
+  if (item.broken) {
+    const span = mk("span", "md-link is-broken");
+    span.title = `Link target is not in this bundle: ${item.destination || ""}`;
+    renderMdInlines(span, children);
+    return span;
+  }
+  const destination = typeof item.destination === "string" ? item.destination.trim() : "";
+  const web = webLink(destination);
+  if (web) {
+    const anchor = mk("a", "md-link");
+    anchor.href = web;
+    anchor.rel = "noreferrer";
+    anchor.title = title || web;
+    anchor.dataset.href = web;
+    renderMdInlines(anchor, children);
+    return anchor;
+  }
+  if (destination === "" || destination.startsWith("#")) {
+    const anchor = mk("a", "md-link");
+    anchor.href = destination || "#";
+    anchor.dataset.anchor = destination;
+    anchor.title = title || "Jump to a heading on this page";
+    renderMdInlines(anchor, children);
+    return anchor;
+  }
+  const span = mk("span", "md-link is-inert");
+  span.title = `This link is not opened: ${destination}`;
+  renderMdInlines(span, children);
+  return span;
+}
+
+function renderMdInlines(parent, children) {
+  for (const item of Array.isArray(children) ? children : []) {
+    if (!item || typeof item !== "object") continue;
+    if (item.type === "text") {
+      parent.append(document.createTextNode(String(item.text ?? "")));
+    } else if (item.type === "code") {
+      parent.append(mk("code", "md-code", String(item.text ?? "")));
+    } else if (item.type === "emphasis" || item.type === "strong" || item.type === "strikethrough") {
+      const tag = item.type === "emphasis" ? "em" : item.type === "strong" ? "strong" : "del";
+      const element = mk(tag);
+      renderMdInlines(element, item.children);
+      parent.append(element);
+    } else if (item.type === "link") {
+      parent.append(mdLinkNode(item));
+    } else if (item.type === "image") {
+      const alt = typeof item.alt === "string" ? item.alt : "";
+      const destination = typeof item.destination === "string" ? item.destination : "";
+      const label = alt ? `[image: ${alt}]` : `[image${destination ? `: ${destination}` : ""}]`;
+      const span = mk("span", "md-image", label);
+      span.title = destination ? `Image not loaded: ${destination}` : "Image not loaded";
+      parent.append(span);
+    } else if (item.type === "softBreak") {
+      parent.append(document.createTextNode("\n"));
+    } else if (item.type === "hardBreak") {
+      parent.append(mk("br"));
+    } else if (item.type === "footnoteRef") {
+      parent.append(mk("sup", "md-fnref", `[${String(item.label ?? "")}]`));
+    } else if (item.type === "taskMarker") {
+      const span = mk("span", "md-task", item.checked ? "☑ " : "☐ ");
+      span.setAttribute("aria-label", item.checked ? "Done" : "Not done");
+      parent.append(span);
+    } else if (item.type === "html") {
+      const span = mk("span", "md-html-inline", String(item.text ?? ""));
+      span.title = "HTML is shown as text";
+      parent.append(span);
+    }
+  }
+}
+
+function renderMdBlocks(parent, nodes) {
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || typeof node !== "object") continue;
+    if (node.type === "paragraph") {
+      const paragraph = mk("p", "md-p");
+      renderMdInlines(paragraph, node.children);
+      parent.append(paragraph);
+    } else if (node.type === "heading") {
+      const level = clamp(Number(node.level) || 1, 1, 6);
+      const heading = mk(`h${level}`, `md-h md-h${level}`);
+      renderMdInlines(heading, node.children);
+      const slug = mdHeadingSlug(mdPlainText(node.children));
+      if (slug) heading.id = `md-${slug}`;
+      parent.append(heading);
+    } else if (node.type === "codeBlock") {
+      const pre = mk("pre", "md-codeblock");
+      if (node.language) pre.title = String(node.language);
+      pre.append(mk("code", "", String(node.text ?? "")));
+      parent.append(pre);
+    } else if (node.type === "blockQuote") {
+      const quote = mk("blockquote", "md-quote");
+      renderMdBlocks(quote, node.children);
+      parent.append(quote);
+    } else if (node.type === "list") {
+      const ordered = Boolean(node.ordered);
+      const list = mk(ordered ? "ol" : "ul", "md-list");
+      if (ordered && Number.isInteger(node.start) && node.start !== 1) list.start = node.start;
+      for (const item of Array.isArray(node.items) ? node.items : []) {
+        const li = mk("li");
+        const blocks = Array.isArray(item) ? item : [];
+        if (blocks.length) renderMdBlocks(li, blocks);
+        list.append(li);
+      }
+      parent.append(list);
+    } else if (node.type === "table") {
+      const wrap = mk("div", "md-table-wrap");
+      const table = mk("table", "md-table");
+      const alignments = Array.isArray(node.alignments) ? node.alignments : [];
+      const alignOf = (index) => {
+        const value = alignments[index];
+        return value === "left" || value === "center" || value === "right" ? value : "";
+      };
+      if (Array.isArray(node.head) && node.head.length) {
+        const thead = mk("thead");
+        const tr = mk("tr");
+        node.head.forEach((cell, index) => {
+          const th = mk("th");
+          const align = alignOf(index);
+          if (align) th.style.textAlign = align;
+          renderMdInlines(th, cell);
+          tr.append(th);
+        });
+        thead.append(tr);
+        table.append(thead);
+      }
+      if (Array.isArray(node.rows) && node.rows.length) {
+        const tbody = mk("tbody");
+        for (const row of node.rows) {
+          const tr = mk("tr");
+          (Array.isArray(row) ? row : []).forEach((cell, index) => {
+            const td = mk("td");
+            const align = alignOf(index);
+            if (align) td.style.textAlign = align;
+            renderMdInlines(td, cell);
+            tr.append(td);
+          });
+          tbody.append(tr);
+        }
+        table.append(tbody);
+      }
+      wrap.append(table);
+      parent.append(wrap);
+    } else if (node.type === "rule") {
+      parent.append(mk("hr", "md-rule"));
+    } else if (node.type === "footnoteDefinition") {
+      const box = mk("div", "md-footnote");
+      box.append(mk("span", "md-footnote-label", `[${String(node.label ?? "")}] `));
+      renderMdBlocks(box, node.children);
+      parent.append(box);
+    } else if (node.type === "htmlBlock") {
+      const pre = mk("pre", "md-html", String(node.text ?? ""));
+      pre.title = "HTML is shown as text";
+      parent.append(pre);
+    }
+  }
+}
+
+function okfFieldValue(value) {
+  if (value === null || value === undefined) return mk("span", "okf-null", "null");
+  if (typeof value === "string") {
+    if (value.length > 8000) return mk("pre", "okf-field-json", `${value.slice(0, 8000)}\n…`);
+    return mk("span", "okf-value", value);
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return mk("span", "okf-scalar", String(value));
+  }
+  if (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        item === null ||
+        typeof item === "string" ||
+        typeof item === "number" ||
+        typeof item === "boolean"
+    )
+  ) {
+    if (!value.length) return mk("span", "okf-scalar", "[]");
+    return mk(
+      "span",
+      "okf-scalar",
+      value.map((item) => (item === null ? "null" : String(item))).join(", ")
+    );
+  }
+  let text;
+  try {
+    text = JSON.stringify(value, null, 2);
+  } catch {
+    text = String(value);
+  }
+  if (text === undefined) text = String(value);
+  if (text.length > 4000) text = `${text.slice(0, 4000)}\n…`;
+  return mk("pre", "okf-field-json", text);
+}
+
+function renderOkfNav() {
+  const okf = state.okf;
+  if (!okf) return;
+  const info = okf.info;
+  const query = String(okf.filter || "").trim().toLowerCase();
+  const matches = (summary) => {
+    if (!query) return true;
+    const fields = [
+      summary.id,
+      summary.path,
+      summary.title,
+      summary.conceptType,
+      summary.description,
+      ...(Array.isArray(summary.tags) ? summary.tags : []),
+    ];
+    return fields
+      .filter((value) => typeof value === "string")
+      .join("\n")
+      .toLowerCase()
+      .includes(query);
+  };
+  const pages = (Array.isArray(info.pages) ? info.pages : []).filter(
+    (summary) => summary && matches(summary)
+  );
+  const groups = [
+    ["Index", pages.filter((summary) => summary.kind === "index")],
+    ["Log", pages.filter((summary) => summary.kind === "log")],
+    ["Concepts", pages.filter((summary) => summary.kind === "concept")],
+    [
+      "Other Markdown",
+      pages.filter(
+        (summary) =>
+          summary.kind !== "index" && summary.kind !== "log" && summary.kind !== "concept"
+      ),
+    ],
+  ];
+  const nav = els.okfNav;
+  nav.replaceChildren();
+  const activeId = okf.page ? okf.page.id : "";
+  let shown = 0;
+  for (const [label, items] of groups) {
+    if (!items.length) continue;
+    const section = mk("section", "okf-group");
+    section.append(mk("h3", "okf-group-title", label));
+    const list = mk("div", "okf-group-list");
+    for (const summary of items) {
+      shown += 1;
+      const button = mk("button", "okf-item");
+      button.type = "button";
+      button.dataset.pageId = summary.id;
+      if (summary.id === activeId) {
+        button.classList.add("is-active");
+        button.setAttribute("aria-current", "page");
+      }
+      button.title = summary.description
+        ? `${summary.path} — ${summary.description}`
+        : String(summary.path || summary.id);
+      button.append(mk("span", "okf-item-title", summary.title || summary.id));
+      const typeText = summary.conceptType || (summary.missingType ? "no type" : "");
+      if (typeText) {
+        const typeSpan = mk("span", "okf-item-type", typeText);
+        if (!summary.conceptType) typeSpan.classList.add("is-missing");
+        button.append(typeSpan);
+      }
+      list.append(button);
+    }
+    section.append(list);
+    nav.append(section);
+  }
+  if (!shown) {
+    nav.append(mk("p", "okf-nav-empty", query ? "No pages match." : "This bundle has no pages."));
+  }
+}
+
+function renderOkfSide(info) {
+  els.okfSideKind.textContent = info.format || "OKF bundle";
+  els.okfSideTitle.textContent = info.title || info.name || "OKF bundle";
+  els.okfSideDesc.textContent = info.description || "";
+  els.okfSideDesc.hidden = !info.description;
+  const facts = [];
+  if (info.okfVersion) facts.push(`OKF ${info.okfVersion}`);
+  facts.push(plural(info.concepts || 0, "concept"));
+  facts.push(plural(Array.isArray(info.pages) ? info.pages.length : 0, "page"));
+  if (info.license) facts.push(String(info.license));
+  els.okfSideFacts.replaceChildren();
+  facts.forEach((fact, index) => {
+    if (index) els.okfSideFacts.append(document.createTextNode("\u00a0· "));
+    els.okfSideFacts.append(mk("span", "okf-fact", fact));
+  });
+  els.okfSideWarnings.replaceChildren();
+  const warnings = Array.isArray(info.warnings) ? info.warnings : [];
+  els.okfSideWarnings.hidden = warnings.length === 0;
+  for (const warning of warnings) els.okfSideWarnings.append(mk("div", "", String(warning)));
+  if (state.okf) els.okfFilter.value = state.okf.filter || "";
+  renderOkfNav();
+}
+
+function updateOkfChrome() {
+  const okf = state.okf;
+  if (!okf) return;
+  const info = okf.info;
+  const page = okf.page;
+  els.okfview.classList.toggle("is-single", !info.isBundle);
+  els.okfSide.hidden = !info.isBundle;
+  els.btnOkfBack.hidden = !info.isBundle;
+  els.btnOkfBack.disabled = state.busy || !okf.history.length;
+  els.okfPath.textContent = info.isBundle
+    ? (page && (page.path || `${page.id}.md`)) || ""
+    : info.fileName || "";
+  for (const button of els.okfNav.querySelectorAll(".okf-item")) {
+    const active = Boolean(page) && button.dataset.pageId === page.id;
+    button.classList.toggle("is-active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+}
+
+function renderOkfPage(page) {
+  const okf = state.okf;
+  if (!okf || !page) return;
+  okf.page = page;
+  const info = okf.info;
+  const paper = els.okfPaper;
+  paper.replaceChildren();
+
+  const head = mk("header", "okf-paper-head");
+  const kindLabel =
+    page.kind === "index"
+      ? "Index"
+      : page.kind === "log"
+        ? "Log"
+        : page.kind === "concept"
+          ? page.conceptType || "Concept"
+          : page.conceptType || "Markdown";
+  head.append(mk("div", "okf-paper-kind", kindLabel));
+  head.append(mk("h1", "okf-paper-title", page.title || page.id || page.path || "Untitled"));
+  const summary = (Array.isArray(info.pages) ? info.pages : []).find(
+    (candidate) => candidate && candidate.id === page.id
+  );
+  const tags = summary && Array.isArray(summary.tags) ? summary.tags : [];
+  if (tags.length) {
+    const meta = mk("div", "okf-paper-meta");
+    for (const tag of tags) meta.append(mk("span", "okf-tag", `#${tag}`));
+    head.append(meta);
+  }
+  paper.append(head);
+
+  const notices = [];
+  const warnings = info.isBundle
+    ? Array.isArray(page.warnings)
+      ? page.warnings
+      : []
+    : Array.isArray(info.warnings) && info.warnings.length
+      ? info.warnings
+      : Array.isArray(page.warnings)
+        ? page.warnings
+        : [];
+  for (const warning of warnings) {
+    if (warning && !notices.includes(String(warning))) notices.push(String(warning));
+  }
+  if (page.truncated && !notices.some((notice) => /long|first part/i.test(notice))) {
+    notices.push("Only the first part of this page is shown.");
+  }
+  for (const notice of notices) paper.append(mk("div", "okf-notice", notice));
+  const broken = Array.isArray(page.brokenLinks) ? page.brokenLinks.filter(Boolean) : [];
+  if (broken.length) {
+    paper.append(mk("div", "okf-notice is-broken", `Broken links: ${broken.join(", ")}`));
+  }
+
+  if (page.hasFrontmatter) {
+    const front = mk("section", "okf-front");
+    front.append(mk("h2", "okf-front-title", "Frontmatter"));
+    const fields = Array.isArray(page.frontmatter) ? page.frontmatter : [];
+    if (!fields.length) {
+      front.append(mk("p", "okf-front-empty", "This page has no frontmatter fields."));
+    } else {
+      const dl = mk("dl", "okf-fields");
+      for (const field of fields) {
+        if (!field) continue;
+        const row = mk("div", "okf-field");
+        row.append(mk("dt", "", String(field.key ?? "")));
+        const dd = mk("dd");
+        dd.append(okfFieldValue(field.value));
+        row.append(dd);
+        dl.append(row);
+      }
+      front.append(dl);
+    }
+    paper.append(front);
+  }
+
+  const body = mk("div", "okf-body");
+  const nodes = Array.isArray(page.body) ? page.body : [];
+  if (!nodes.length) body.append(mk("p", "okf-empty", "This page has no body yet."));
+  else renderMdBlocks(body, nodes);
+  paper.append(body);
+
+  updateOkfChrome();
+  els.okfScroll.scrollTop = 0;
+}
+
+function showOkf(info) {
+  state.okf = { info, page: info.active || null, history: [], filter: "" };
+  renderOkfSide(info);
+  if (info.active) renderOkfPage(info.active);
+  else updateOkfChrome();
+}
+
+async function openOkfPage(pageId, { stack = "push" } = {}) {
+  const okf = state.okf;
+  if (!okf || typeof pageId !== "string" || !pageId || state.busy) return false;
+  if (okf.page && okf.page.id === pageId) return false;
+  const previousId = okf.page ? okf.page.id : null;
+  setBusy(true);
+  try {
+    const page = await invoke("okf_page", { pageId });
+    if (state.fileKind !== "okf" || state.okf !== okf) return false;
+    if (stack === "push" && previousId && previousId !== page.id) okf.history.push(previousId);
+    if (stack === "pop" && okf.history[okf.history.length - 1] === page.id) okf.history.pop();
+    renderOkfPage(page);
+    updateStatus();
+    return true;
+  } catch (err) {
+    flash(String(err), true);
+    return false;
+  } finally {
+    setBusy(false);
+  }
+}
+
+function okfBack() {
+  const okf = state.okf;
+  if (!okf || state.busy || !okf.history.length) return;
+  const target = okf.history[okf.history.length - 1];
+  openOkfPage(target, { stack: "pop" });
+}
+
+function handleOkfPaperLink(event) {
+  if (event.type === "auxclick" && event.button !== 1) return;
+  if (!(event.target instanceof Element)) return;
+  const link = event.target.closest("a[data-page-id], a[data-href], a[data-anchor]");
+  if (!link || !els.okfPaper.contains(link)) return;
+  event.preventDefault();
+  if (link.dataset.pageId) {
+    if (!state.busy) openOkfPage(link.dataset.pageId);
+    return;
+  }
+  if (link.dataset.href) {
+    const target = webLink(link.dataset.href);
+    if (target) invoke("open_link", { url: target }).catch((err) => flash(String(err), true));
+    return;
+  }
+  const destination = link.dataset.anchor || "";
+  if (destination === "" || destination === "#") {
+    els.okfScroll.scrollTop = 0;
+    return;
+  }
+  let decoded = destination.slice(1);
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep the raw anchor when it is not percent-encoded.
+  }
+  const slug = mdHeadingSlug(decoded);
+  const target = slug ? document.getElementById(`md-${slug}`) : null;
+  if (target && els.okfPaper.contains(target)) target.scrollIntoView({ block: "start" });
+}
+
 function initEvents() {
   els.btnOpen.addEventListener("click", chooseFile);
   els.btnOpen2.addEventListener("click", chooseFile);
+  els.btnOpenFolder.addEventListener("click", chooseFolder);
+  els.btnOpenFolder2.addEventListener("click", chooseFolder);
+  els.docPaper.addEventListener("click", handleDocPaperLink);
+  els.docPaper.addEventListener("auxclick", handleDocPaperLink);
+  els.okfPaper.addEventListener("click", handleOkfPaperLink);
+  els.okfPaper.addEventListener("auxclick", handleOkfPaperLink);
+  els.okfNav.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-page-id]");
+    if (!button || state.busy) return;
+    openOkfPage(button.dataset.pageId);
+  });
+  els.okfFilter.addEventListener("input", () => {
+    if (state.okf) {
+      state.okf.filter = els.okfFilter.value;
+      renderOkfNav();
+    }
+  });
+  els.btnOkfBack.addEventListener("click", okfBack);
   els.welcomeRecentList.addEventListener("click", (event) => {
     const button = event.target.closest("[data-path]");
     if (!button || state.busy) return;
@@ -3821,7 +4787,11 @@ function initEvents() {
   // Reload keeps the text dialect: re-reading the file should not silently
   // undo the delimiter and encoding the user picked for it.
   els.btnReload.addEventListener("click", () => {
-    if (state.info) openPath(state.info.path, state.text);
+    if (state.fileKind === "spreadsheet" && state.info) openPath(state.info.path, state.text);
+    else {
+      const file = activeFile();
+      if (file) openPath(file.path);
+    }
   });
   els.btnSettings.addEventListener("click", openSettings);
 
@@ -4087,6 +5057,8 @@ function onKeyDown(event) {
   if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "s") {
     event.preventDefault();
     if (isTextTable()) saveTextFile();
+    else if (state.fileKind === "document") flash("Documents open read-only.", true);
+    else if (state.fileKind === "okf") flash("OKF pages open read-only.", true);
     else if (state.info) {
       flash("Spreadsheets open read-only; use Export to ODS to write a copy.", true);
     }
@@ -4122,17 +5094,18 @@ function onKeyDown(event) {
     return;
   }
   if (field) return;
-  if (!state.info || !els.settings.hidden || !els.trust.hidden) return;
+  if (!els.settings.hidden || !els.trust.hidden) return;
+  if (event.ctrlKey && event.key.toLowerCase() === "o") {
+    event.preventDefault();
+    chooseFile();
+    return;
+  }
+  if (state.fileKind !== "spreadsheet" || !state.info) return;
   if (!els.cellMenu.hidden) {
     // The menu's own handler walks its items; Enter and Space activate the
     // focused button natively, so they must not become grid commands.
     if (event.key === "Enter" || event.key === " ") return;
     closeCellMenu();
-  }
-  if (event.ctrlKey && event.key.toLowerCase() === "o") {
-    event.preventDefault();
-    chooseFile();
-    return;
   }
   // Ctrl+Shift+C gives what the cell is calculated from rather than what it
   // shows, which is what a formula bar wants pasted into it.

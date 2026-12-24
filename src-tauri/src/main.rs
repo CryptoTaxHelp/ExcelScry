@@ -5,12 +5,14 @@
 mod associations;
 mod cell_styles;
 mod deps;
+mod document;
 mod formula;
 mod manifest;
 mod model;
 mod number_format;
 mod ods_export;
 mod ods_formats;
+mod okf;
 mod recent;
 mod sheet_layout;
 mod text_edit;
@@ -25,6 +27,7 @@ mod workbook;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -34,16 +37,29 @@ use ods_export::ExportSummary;
 use text_export::Utf8CopySummary;
 use text_table::Encoding;
 
-/// Everything the UI can ask for, plus the currently open workbook.
+/// Everything the UI can ask for, plus the currently open file.
 #[derive(Default)]
 struct AppState {
     /// The parsed workbook, held so scrolling does not re-parse the file.
     workbook: Mutex<Option<model::LoadedWorkbook>>,
+    /// The open OKF bundle, if one is being browsed.
+    okf: Mutex<Option<okf::OpenBundle>>,
     /// A file handed to us on the command line, waiting for the UI to ask.
     pending_open: Mutex<Option<String>>,
 }
 
 impl AppState {
+    fn clear_documents(&self) {
+        *self
+            .workbook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self
+            .okf
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
     fn with_workbook<T>(&self, f: impl FnOnce(&model::LoadedWorkbook) -> T) -> Result<T, String> {
         let guard = self
             .workbook
@@ -72,6 +88,69 @@ impl AppState {
 // Opening files
 // ---------------------------------------------------------------------------
 
+/// What opening a path produced: a spreadsheet grid, a document, or an OKF
+/// concept/bundle. The front end picks the view from `kind`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum OpenOutcome {
+    Workbook { info: WorkbookInfo },
+    Document { info: document::DocumentInfo },
+    Okf { info: okf::OkfInfo },
+}
+
+/// Open any supported path and make it the one the app is showing.
+///
+/// Directories and `.md`/`.markdown` files are OKF bundles or concepts;
+/// `.odt`, `.odp` and `.odg` are OpenDocument documents; everything else goes
+/// through the spreadsheet reader, which gives its own message for a format it
+/// cannot read.
+#[tauri::command]
+async fn open_file(
+    path: String,
+    delimiter: Option<String>,
+    encoding: Option<String>,
+    dialect_explicit: Option<bool>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<OpenOutcome, String> {
+    let candidate = PathBuf::from(&path);
+    let meta = std::fs::metadata(&candidate).map_err(|e| format!("Cannot open \"{path}\": {e}"))?;
+
+    if meta.is_dir() || okf::is_markdown_path(&candidate) {
+        let target = candidate.clone();
+        let (info, bundle) = tauri::async_runtime::spawn_blocking(move || okf::open(&target))
+            .await
+            .map_err(|e| format!("Could not read the file: {e}"))??;
+        if let Ok(directory) = app.path().app_local_data_dir() {
+            recent::remember(&directory, Path::new(&path));
+        }
+        *state
+            .workbook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *state
+            .okf
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(bundle);
+        return Ok(OpenOutcome::Okf { info });
+    }
+
+    if document::is_document_path(&candidate) {
+        let target = candidate;
+        let info = tauri::async_runtime::spawn_blocking(move || document::open(&target))
+            .await
+            .map_err(|e| format!("Could not read the file: {e}"))??;
+        if let Ok(directory) = app.path().app_local_data_dir() {
+            recent::remember(&directory, Path::new(&path));
+        }
+        state.clear_documents();
+        return Ok(OpenOutcome::Document { info });
+    }
+
+    let info = open_workbook_into(path, delimiter, encoding, dialect_explicit, app, state).await?;
+    Ok(OpenOutcome::Workbook { info })
+}
+
 /// Parse a spreadsheet and make it the open workbook.
 ///
 /// `delimiter` and `encoding` are how the UI re-reads a `.csv`/`.tsv` that
@@ -81,6 +160,17 @@ impl AppState {
 /// just made, which is the only case worth remembering for this file.
 #[tauri::command]
 async fn open_workbook(
+    path: String,
+    delimiter: Option<String>,
+    encoding: Option<String>,
+    dialect_explicit: Option<bool>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<WorkbookInfo, String> {
+    open_workbook_into(path, delimiter, encoding, dialect_explicit, app, state).await
+}
+
+async fn open_workbook_into(
     path: String,
     delimiter: Option<String>,
     encoding: Option<String>,
@@ -157,10 +247,27 @@ async fn open_workbook(
         .and_then(|directory| view_prefs::lookup(directory, Path::new(&path)))
         .and_then(|stored| fit_view(stored, &extents));
     *state
+        .okf
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *state
         .workbook
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(loaded);
     Ok(info)
+}
+
+/// Read a page of the open OKF bundle, or the open single Markdown file.
+#[tauri::command]
+fn okf_page(page_id: Option<String>, state: State<'_, AppState>) -> Result<okf::OkfPage, String> {
+    let guard = state
+        .okf
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let bundle = guard
+        .as_ref()
+        .ok_or_else(|| "No OKF bundle is open.".to_string())?;
+    okf::page(bundle, page_id.as_deref())
 }
 
 /// Where the grid was left, fitted to the workbook that was just opened.
@@ -322,21 +429,27 @@ fn remember_header(row: Option<u32>, app: tauri::AppHandle, state: State<'_, App
     text_prefs::remember_header(&directory, Path::new(&path), header);
 }
 
-/// Show the native file picker and open whatever is chosen.
+/// Show the native file picker and return the path chosen.
 #[tauri::command]
 async fn pick_workbook(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let picked = app
         .dialog()
         .file()
-        .set_title("Open a spreadsheet")
+        .set_title("Open a file")
         .add_filter(
-            "Spreadsheets",
+            "Supported files",
             &[
-                "xlsx", "xlsm", "xlsb", "xls", "xla", "ods", "csv", "tsv", "tab",
+                "xlsx", "xlsm", "xlsb", "xls", "xla", "ods", "csv", "tsv", "tab", "odt", "odp",
+                "odg", "md", "markdown",
             ],
         )
-        .add_filter("Excel workbook", &["xlsx", "xlsm", "xls"])
+        .add_filter(
+            "Spreadsheets",
+            &["xlsx", "xlsm", "xlsb", "xls", "xla", "ods"],
+        )
         .add_filter("Text tables", &["csv", "tsv", "tab"])
+        .add_filter("OpenDocument documents", &["odt", "odp", "odg"])
+        .add_filter("OKF concepts", &["md", "markdown"])
         .blocking_pick_file();
 
     match picked {
@@ -345,6 +458,24 @@ async fn pick_workbook(app: tauri::AppHandle) -> Result<Option<String>, String> 
             .into_path()
             .map(|p| Some(p.display().to_string()))
             .map_err(|e| format!("Could not use the selected file: {e}")),
+    }
+}
+
+/// Show the native folder picker for an OKF bundle.
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Open an OKF bundle folder")
+        .blocking_pick_folder();
+
+    match picked {
+        None => Ok(None),
+        Some(folder) => folder
+            .into_path()
+            .map(|p| Some(p.display().to_string()))
+            .map_err(|e| format!("Could not use the selected folder: {e}")),
     }
 }
 
@@ -357,22 +488,22 @@ fn recent_files(app: tauri::AppHandle) -> Vec<recent::RecentFile> {
         .unwrap_or_default()
 }
 
-/// The file Windows launched us with, e.g. from "Scry Excel File".
+/// The file or bundle folder Windows launched us with, e.g. from "Scry Excel File".
 #[tauri::command]
 fn initial_file(state: State<'_, AppState>) -> Option<String> {
     let mut pending = state
         .pending_open
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    pending.take().filter(|p| Path::new(p).is_file())
+    pending.take().filter(|p| {
+        let path = Path::new(p);
+        path.is_file() || path.is_dir()
+    })
 }
 
 #[tauri::command]
 fn close_workbook(state: State<'_, AppState>) {
-    *state
-        .workbook
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    state.clear_documents();
 }
 
 // ---------------------------------------------------------------------------
@@ -879,7 +1010,7 @@ fn install_associations() -> Result<String, String> {
 
 #[tauri::command]
 fn remove_associations() -> Result<String, String> {
-    associations::unregister_current_user()
+    associations::unregister_shell_integration()
 }
 
 /// Open Windows' Default Apps page so the user can pick ExcelScry.
@@ -1003,15 +1134,35 @@ fn launch_detached(program: &str, args: &[&str]) -> Result<(), String> {
         .map_err(|e| format!("Could not launch {program}: {e}"))
 }
 
-/// The first command-line argument that is an existing file.
+/// The first command-line argument that is an existing file or folder.
 fn first_file_arg(args: &[String]) -> Option<String> {
     args.iter()
         .skip(1)
-        .find(|a| !a.starts_with('-') && Path::new(a.as_str()).is_file())
+        .find(|a| {
+            !a.starts_with('-') && {
+                let path = Path::new(a.as_str());
+                path.is_file() || path.is_dir()
+            }
+        })
         .cloned()
 }
 
 fn main() {
+    // The settings dialog removes installer-created all-users entries by
+    // relaunching this executable elevated with this flag. Handle it before
+    // Tauri or the single-instance plugin starts so it runs as a short-lived
+    // helper and never opens a window.
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == associations::UNREGISTER_MACHINE_ARG)
+    {
+        let code = match associations::unregister_machine() {
+            Ok(_) => 0,
+            Err(_) => 1,
+        };
+        std::process::exit(code);
+    }
+
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         // Reads `plugins.updater` from tauri.conf.json: the endpoint and the
@@ -1037,8 +1188,11 @@ fn main() {
     builder
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
+            open_file,
             open_workbook,
+            okf_page,
             pick_workbook,
+            pick_folder,
             recent_files,
             initial_file,
             close_workbook,
@@ -1330,13 +1484,18 @@ mod tests {
         ];
         assert_eq!(first_file_arg(&args), None);
 
-        // A real file is picked up even when it follows flags.
+        // A real file is picked up even when it follows flags, and so is a
+        // folder, because an OKF bundle is a folder on the command line.
+        let temp = std::env::temp_dir();
         let args = vec![
-            exe,
+            exe.clone(),
             "--flag".to_string(),
-            std::env::temp_dir().display().to_string(),
+            temp.display().to_string(),
         ];
-        // A directory is not a file, so this stays None.
-        assert_eq!(first_file_arg(&args), None);
+        assert_eq!(first_file_arg(&args), Some(temp.display().to_string()));
+
+        let file = std::env::current_exe().unwrap();
+        let args = vec![exe, "--flag".to_string(), file.display().to_string()];
+        assert_eq!(first_file_arg(&args), Some(file.display().to_string()));
     }
 }

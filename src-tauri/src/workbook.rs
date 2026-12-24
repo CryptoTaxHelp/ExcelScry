@@ -390,7 +390,8 @@ fn error_label(e: &calamine::CellErrorType) -> String {
     .to_string()
 }
 
-const SUPPORTED: &str = "Supported formats: .xlsx, .xlsm, .xlsb, .xls, .ods, .csv and .tsv.";
+const SUPPORTED: &str =
+    "Supported formats: .xlsx, .xlsm, .xlsb, .xls, .xla, .ods, .csv, .tsv and .tab.";
 
 /// Turn calamine's errors into something a user can act on.
 fn describe(path: &Path, e: &CalamineError) -> String {

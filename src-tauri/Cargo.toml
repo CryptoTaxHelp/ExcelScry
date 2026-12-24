@@ -25,6 +25,13 @@ calamine = { version = "0.36.1", features = ["dates"] }
 # from the package and rendered here; `ssfmt` implements Excel's format-code
 # grammar, including its sections, bracket currency and date tokens.
 ssfmt = "0.1.2"
+# OKF concepts are CommonMark + GFM tables, footnotes and task lists; the tree
+# this parser produces is rendered as DOM nodes on the front end, so markup in
+# a concept is shown rather than executed.
+pulldown-cmark = "0.13.6"
+# YAML frontmatter in an OKF concept is data the reader describes, not code.
+# The parser's values are normalised to JSON before they leave this crate.
+serde_yaml_ng = "0.10.0"
 # Decoding a delimited file in the encoding it is read with. Already in the tree
 # through reqwest, so this adds no compiled code; a CSV from a Windows tool is
 # Windows-1252 far more often than it is valid UTF-8.
@@ -70,7 +77,13 @@ tauri-plugin-single-instance = "2.5.4"
 # for ShellExecuteW, which opens a link from the release notes in the user's own
 # browser. (`Win32_UI_Shell` does not pull in the module `ShellExecuteW`'s
 # signature mentions, hence the second feature.)
-windows-sys = { version = "0.61.2", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 lto = "thin"

@@ -1,11 +1,13 @@
 # ExcelScry
 
-A fast desktop viewer for Excel workbooks and OpenDocument spreadsheets, and an
-editor for delimited text files, built with Rust and Tauri 2. It renders sheets
-in a virtualised grid, exports any open workbook to **ODS**, and ships as both a
-**portable executable** and an **NSIS installer** that adds a *Scry Excel File*
-entry to the Windows context menu and registers ExcelScry with Windows' Default
-Apps list.
+A fast desktop viewer for Excel workbooks and OpenDocument spreadsheets,
+presentations and drawings, a reader for OKF knowledge bundles and their
+Markdown concepts, and an editor for delimited text files, built with Rust and
+Tauri 2. It renders sheets in a virtualised grid, shows documents and OKF pages
+as read-only reading views, exports any open workbook to **ODS**, and ships as
+both a **portable executable** and an **NSIS installer** that adds a *Scry
+Excel File* entry to the Windows context menu for every supported format and
+registers ExcelScry with Windows' Default Apps list.
 
 ![ExcelScry viewing a workbook](docs/screenshot.png)
 
@@ -15,6 +17,46 @@ Apps list.
   [calamine](https://crates.io/crates/calamine) supports). An OpenDocument
   spreadsheet gets the same viewer as an Excel workbook — the same grid, sheet
   tabs, trust badge and export — and the same shell integration.
+- **Reads OpenDocument text, presentations and drawings as read-only
+  documents.** `.odt`, `.odp` and `.odg` open in their own view rather than in
+  the grid: headings and paragraphs keep the file's bold, italic, underline,
+  strikethrough, colour, highlight and superscript/subscript runs, named and
+  automatic styles inherit down the package's style chain, and links, nested
+  bullet and numbered lists, tables with repeated and spanned rows and columns,
+  embedded raster images (PNG, JPEG, GIF, WebP or BMP, read from the package as
+  data URLs with the frame's name as their caption) and page metadata are shown
+  in reading order. `meta.xml` supplies the title, subject, author, description,
+  keywords, creation date and generator, with the first heading as the title
+  when the metadata has none. A presentation or drawing is laid out page by
+  page with its slide or page name, an empty page says so, a page break marks
+  the flowing sections apart, and speaker notes are never shown. An image that
+  is missing, oversized or not a supported raster produces a warning; an
+  external image link is never fetched and is quietly left out. Documents get
+  the same *Scry Excel File* context-menu entry and Default Apps registration as
+  workbooks and spreadsheets.
+- **OKF bundles and single concept files open as a linked reading view.** Open
+  an OKF folder (bundle) or an individual `.md`/`.markdown` file. A bundle gets
+  a sidebar that groups its reserved `index.md` and `log.md`, its concepts (a
+  non-reserved page with a non-empty `type`) and other Markdown without a type,
+  each with its type and searchable from the filter box; the root index's
+  title, description, `okf_version` and license appear above and as facts. A
+  page shows its YAML frontmatter as fields — nested maps and lists as
+  pretty-printed JSON — followed by rendered Markdown: headings, paragraphs,
+  emphasis, strong text, strikethrough, inline code, fenced code blocks,
+  blockquotes, ordered, unordered and task lists, tables with alignment,
+  footnotes, rules and hard breaks. Links between pages are followed in place
+  with Back history and the active entry kept in the sidebar, heading anchors
+  jump within a long page, and relative, parent and root-relative targets are
+  resolved against the bundle (a root-relative link that does not match falls
+  back to the bundle root for older bundles). A target outside the bundle is
+  refused, a missing target is marked broken and listed at the top rather than
+  followed, and raw HTML stays visible as literal text. External links are
+  offered only for `http` and `https` — a `javascript:` or other scheme is
+  inert — and every image is an inert `[image: alt]` placeholder, so reading a
+  bundle fetches nothing and runs nothing. A single file opens without a
+  sidebar, and a file with no `type` says why it is not counted as a concept.
+  Single `.md`/`.markdown` files get the same *Scry Excel File* context-menu
+  entry and Default Apps registration as every other supported file format.
 - **Reads delimited text too.** `.csv` and `.tsv` open in the same grid as a
   single sheet named after the file: RFC 4180 quoting (a field may hold the
   delimiter, doubled quotes and line breaks), `CRLF`/`LF`/`CR` records, ragged
@@ -138,9 +180,10 @@ Apps list.
   the workbook — a widened column is how the file is read, not an edit to it —
   and the export still carries the sheet's own widths.
 - **Recent files are one click away.** The welcome screen lists the last eight
-  files opened, newest first, with the full path under the name; clicking one
-  opens it again. The list is stored per user and pruned when a file is gone,
-  and another spelling of the same path does not appear twice.
+  files and bundle folders opened, newest first, with the full path under the
+  name; clicking one opens it again. The list is stored per user and pruned
+  when a file is gone, and another spelling of the same path does not appear
+  twice.
 - **Says what the file carries before you open it elsewhere.** A badge in the
   status bar reports macros, external links, external data connections,
   embedded objects and ActiveX controls, and opens a dialog with the detail.
@@ -242,10 +285,10 @@ Apps list.
 - Sheet tabs, keyboard navigation, per-cell copy (`Ctrl+C`, and `Ctrl+Shift+C`
   for a calculated cell's formula), `Ctrl+O` to open,
   drag-and-drop, and a cell readout bar.
-- Opens in a single instance: double-clicking another workbook reuses the
-  running window.
-- Accepts a file path on the command line, which is what the context-menu entry
-  uses.
+- Opens in a single instance: double-clicking another workbook, document or
+  bundle reuses the running window.
+- Accepts a file or bundle folder path on the command line, which is what the
+  context-menu entry uses.
 
 ## What the badge reports
 
@@ -256,9 +299,9 @@ are reported:
 | Signal | Where it is found |
 |---|---|
 | Macros | `xl/vbaProject.bin` or its signature, Excel 4.0 `xl/macrosheets/`, ODF `Basic/` and `Scripts/`, or calamine's VBA probe for a legacy `.xls` |
-| External links | `xl/externalLinks/` parts, or `<table:table-source>` in an ODF `content.xml` |
+| External links | `xl/externalLinks/` parts, `<table:table-source>` in an ODF spreadsheet, or `http(s)` links in an OpenDocument document's `content.xml` |
 | Data connections | `xl/connections.xml` / `.bin`, or `<table:database-range>` in ODF |
-| Embedded objects | `xl/embeddings/` parts |
+| Embedded objects | `xl/embeddings/` parts (not inspected for OpenDocument documents or OKF) |
 | ActiveX controls | `xl/activeX/` parts |
 
 The report is deliberately tri-state: `null` means *not inspected for this
@@ -267,6 +310,17 @@ list to read, so only its macros can be checked — and the badge says exactly
 that instead of implying the rest came back clean. Embedded objects and ActiveX
 are treated the same way in an `.ods`, where there is nothing reliable to look
 for.
+
+An OpenDocument text, presentation or drawing package reports macros found
+under `Basic/` or `Scripts/`, external `http(s)` links counted in
+`content.xml`, and no data connections or ActiveX controls; embedded objects
+are marked *not checked*, because there is nothing reliable to count. An OKF
+bundle or Markdown file is plain text with no package to inspect, so the badge
+reports no macros and marks external links as *not checked* — an empty result
+is not a clean bill of health for what its prose links to. The same "nothing
+is run" rule applies: document XML is parsed into data, Markdown is rendered
+from a node tree built by the app, and raw HTML is shown rather than inserted
+into the page.
 
 ![The status bar badge and the detail dialog](docs/trust-badge.png)
 
@@ -335,14 +389,16 @@ performs a per-machine install and, at the end of it, writes:
 
 - a **context-menu verb** — `Scry Excel File` — under
   `Software\Classes\SystemFileAssociations\.xlsx\shell\ScryExcelFile`, and the
-  same for `.xlsm`, `.xls` and `.ods`. Registering it under
-  `SystemFileAssociations` rather than under a ProgID means the entry stays on
-  the menu **even when Excel or LibreOffice is the default**;
-- a ProgID (`ExcelScry.xlsx`, `ExcelScry.xlsm`, `ExcelScry.xls`,
-  `ExcelScry.ods`) with its open command and icon;
+  same for every other supported format: `.xlsm`, `.xlsb`, `.xls`, `.xla`,
+  `.ods`, `.csv`, `.tsv`, `.tab`, `.odt`, `.odp`, `.odg`, `.md` and
+  `.markdown`. Registering it under `SystemFileAssociations` rather than under
+  a ProgID means the entry stays on the menu **even when Excel, LibreOffice or
+  another viewer is the default**;
+- a ProgID (`ExcelScry.<ext>`) for each of those formats with its open command
+  and icon;
 - an `OpenWithProgids` advert so ExcelScry appears on the *Open with* list;
 - a `RegisteredApplications` + `Capabilities` entry so ExcelScry shows up in
-  **Settings › Apps › Default apps**.
+  **Settings › Apps › Default apps** for every supported format.
 
 Everything the installer writes is removed again on uninstall.
 
@@ -360,30 +416,38 @@ So ExcelScry does the honest version of it:
    Capabilities).
 2. It writes the legacy `Software\Classes\.xlsx` default, which Windows *does*
    honour on a profile with no `UserChoice` yet — after backing up the previous
-   value, so uninstalling restores it.
+   value, so removing the registration or uninstalling restores it.
 3. The **Windows integration** dialog (the gear button) shows the current state —
-   the executable, whether the registration is per-user or per-machine, and what
-   Windows currently opens **each registered extension** with (`.xlsx`, `.xlsm`,
-   `.xls` and `.ods`) — and offers *Make ExcelScry the default…*, which opens the
+   the executable, whether the right-click menu and file registration are
+   per-user or per-machine, and what Windows currently opens **each supported
+   extension** with — and offers *Make ExcelScry the default…*, which opens the
    Default Apps page pre-filtered to ExcelScry for the one-click confirmation.
 
 On Windows 11 the new context menu is collapsed; the entry appears under
 **Show more options** (or `Shift+F10`).
 
 `Add to context menu` in the same dialog performs the equivalent registration
-for the current user only, which needs no elevation — that is the path for the
-portable build. The registry layout is defined once, as data, in
-[associations.rs](src-tauri/src/associations.rs) and unit-tested against the
-same contract the NSIS hooks write.
+for the current user and every supported format, which needs no elevation —
+that is the path for the portable build. `Remove from context menu` takes those
+per-user entries and file-association candidates back out, restores any
+previous legacy default, and — when the installer registered entries for all
+users — prompts for administrator approval and removes those too. The registry
+layout is defined once, as data, in [associations.rs](src-tauri/src/associations.rs)
+and unit-tested against the same contract the NSIS hooks write.
 
 ## Usage
 
 ```bash
-ExcelScry.exe                       # empty window, open a file from the toolbar
+ExcelScry.exe                       # empty window, open a file or folder from the toolbar
 ExcelScry.exe "C:\path\book.xlsx"   # open a workbook straight away
+ExcelScry.exe "C:\path\report.odt"  # open an OpenDocument document
+ExcelScry.exe "C:\path\OKF-bundle"  # open an OKF bundle folder
+ExcelScry.exe "C:\path\note.md"     # open one OKF concept file
 ```
 
-- **Open file** / `Ctrl+O` — choose a workbook.
+- **Open file** / `Ctrl+O` — choose a workbook, OpenDocument document, OKF
+  bundle folder or Markdown file.
+- **Open folder** — choose an OKF bundle folder to browse its pages.
 - **Export to ODS** — writes an `.ods` next to the original (you can pick a
   different location and the extension is corrected for you). Each cell keeps
   its number format — money stays money, dates stay dates, percentages stay
@@ -403,6 +467,12 @@ ExcelScry.exe "C:\path\book.xlsx"   # open a workbook straight away
   `Ctrl+S` writes the changed table back to the file in place, keeping its
   delimiter, encoding, line endings and quoting rules. Workbooks stay read-only;
   use **Export to ODS** for those.
+- **Reading documents and OKF pages** — `.odt`, `.odp`, `.odg`, OKF bundles and
+  `.md` pages open read-only: there is no editor, and `Ctrl+S` says so. Only
+  `http`/`https` links leave the app; links between OKF pages stay inside the
+  bundle, with **Back** walking the history and **Filter** narrowing the
+  sidebar. Raw HTML and images in OKF pages are shown as text, never rendered
+  or fetched.
 - Arrow keys, `PageUp`/`PageDown`, `Home`/`End` — move the selection, stepping
   over any rows or columns the sheet hides rather than landing on a cell that
   is collapsed away.
@@ -603,6 +673,10 @@ src-tauri/
   cell_styles.rs        reading per-cell formats, bold/italic and colours out of
                         xlsx and ods packages
   workbook.rs           reading via calamine, absolute-coordinate normalisation
+  document.rs           reading .odt/.odp/.odg packages into read-only blocks:
+                        styled text, lists, tables, images and page metadata
+  okf.rs                reading OKF bundles and single Markdown concepts into
+                        page trees, frontmatter, rendered Markdown and links
   text_table.rs         reading .csv/.tsv records into the same cell model, and
                         working out and decoding their encoding (via chardetng)
   text_prefs.rs         remembering a delimited file's delimiter, encoding,
@@ -626,6 +700,8 @@ scripts/
   make_sample.py        generates samples/ExcelScry-sample.xlsx
   make_ods_sample.py    generates samples/ExcelScry-sample.ods
   make_csv_sample.py    generates samples/ExcelScry-sample.csv and .tsv
+  make_document_samples.py generates samples/ExcelScry-sample.odt/.odp/.odg,
+                        samples/Standalone-note.md and samples/OKF-bundle/
   make_macro_sample.py  generates samples/ExcelScry-macro-sample.xlsm
   make_links_sample.py  generates samples/ExcelScry-links-sample.xlsx
   make_ui_harness.py    generates test/ui-harness.html
@@ -647,14 +723,18 @@ scripts/
 samples/                sample files covering the awkward cases: one with a
                         genuine macro-enabled .xlsm, one carrying external
                         links, a data connection, an embedded object and an
-                        ActiveX control, an .ods written as plain ODF XML, and
-                        the same table as .csv/.tsv
+                        ActiveX control, an .ods written as plain ODF XML,
+                        the same table as .csv/.tsv, OpenDocument .odt/.odp/.odg
+                        documents (styled text, a safe and an unsafe link,
+                        nested lists, a spanned table, images, notes and an
+                        empty page), and an OKF bundle plus a standalone
+                        concept
 ```
 
 ## Tests
 
 ```bash
-cd src-tauri && cargo test        # 279 unit tests
+cd src-tauri && cargo test        # 302 unit tests
 cd src-tauri && cargo clippy --all-targets
 ```
 
@@ -713,6 +793,24 @@ The tests cover the parts that are easy to get subtly wrong:
 - ODF **time values**, which are ISO durations: `PT09H30M00S` reads as
   `09:30:00` rather than as its own string, `PT36H` and `P1D` stay spans that do
   not wrap, and `PT09H30M00.5S` keeps its half second;
+- **OpenDocument documents**, from packages written in memory or on disk:
+  named and automatic styles inherited down the style chain, lists nested and
+  numbered, table spans and repeats expanded, embedded PNG bytes read out of the
+  package as a data URL while external, missing and oversized images are
+  skipped (an external one silently, a missing one with a warning), headings and
+  paragraph alignment, metadata falling back to the first heading when
+  `meta.xml` has none, presentation notes skipped, presentation and drawing
+  pages split with raster images only, links carrying only `http(s)` targets,
+  and a file that is not a package refused with a clear message;
+- **OKF bundles and Markdown**, against fixtures built on disk: reserved index
+  and log, typed concepts and other Markdown listed separately, a page without a
+  `type` marked and explained while a typed concept is not, relative, parent and
+  root-relative links resolved to page ids, a path trying to leave the bundle
+  refused, frontmatter nested values kept as JSON while malformed or unclosed
+  frontmatter is reported without losing the body, Markdown shapes turned into
+  nodes with raw HTML kept as text, external and escaping schemes resolved
+  without touching the network, empty folders refused in plain words, and a
+  single Markdown file opening with or without a `type`;
 - `parse_iso` treating Excel's day zero (`1899-12-30`) as a **time of day** —
   a writer may emit a bare time as a datetime on that date, which would
   otherwise render as `1899-12-30 09:30:00`;
@@ -729,8 +827,9 @@ The tests cover the parts that are easy to get subtly wrong:
   by the next run (and a damaged record refuses rather than forgetting one), and
   the updater's own manifest type still reads a document that carries a roll;
 - the registry contract: the verb label, the quoted `"exe" "%1"` command, that
-  `.xlsm` and `.ods` are registered exactly like `.xlsx` and `.xls`, and that
-  uninstall removes exactly what install created;
+  every supported format — workbooks, OpenDocument files, delimited text and
+  Markdown concepts — gets a right-click verb, ProgID and Default Apps entry,
+  and that removing the registration deletes exactly what install created;
 - that **the two registration paths agree**: the test reads
   `windows/hooks.nsh` and fails when the installer's list and `EXTENSIONS`
   disagree, since a format added to one and forgotten in the other would be
@@ -832,6 +931,13 @@ ODF package by hand — `mimetype` stored first, `content.xml` carrying the
 table — so the ODS reading test runs against XML of the shape LibreOffice
 emits instead of against this app's own exporter.
 [docs/ods-verification.html](docs/ods-verification.html) shows it opening.
+`python scripts/make_document_samples.py` writes the OpenDocument documents
+(`samples/ExcelScry-sample.odt`, `.odp` and `.odg`) the same way — styled spans,
+a safe link and an unsafe one, nested lists, a spanned table, embedded images, a
+missing image, presentation notes that must stay hidden and an empty slide —
+beside an OKF bundle (`samples/OKF-bundle/`, carrying index, log, two concepts,
+a page without a type, links both good and broken, raw HTML and inert images)
+and a standalone concept (`samples/Standalone-note.md`).
 Both samples now carry money, date, time and percentage formats, and
 [docs/number-formats.html](docs/number-formats.html) shows each file rendering
 the same table with its own style definitions.
@@ -910,7 +1016,11 @@ history and writes the edited rows back into its in-memory file, so inline
 editing, the cell menu, undo and redo, the unsaved-changes prompt and saving can
 be exercised without a build. One mock sheet, *Sized & merged*, carries column
 widths, row heights and four merged regions, so the geometry, hit-testing and
-arrow-key behaviour can be exercised without a build.
+arrow-key behaviour can be exercised without a build. At
+`ui-harness.html#odt`, `#odp` and `#odg`, mock OpenDocument documents exercise
+the read-only document view, and `#okf` and `#okf-single` exercise an OKF
+bundle's sidebar, history, filter and link handling and a single concept file
+without a build.
 
 ## Continuous integration
 
@@ -1205,6 +1315,26 @@ starts all of it.
   the sheet's used rows or columns is not extended into empty space. A sheet whose pixel height passes the browser's canvas limit is
   scaled down as a whole so that it stays scrollable. Values themselves are
   shown exactly either way.
+- **OpenDocument documents are a reading view, not a page-faithful layout.**
+  Text is reflowed in the app's own font rather than keeping page size, margins,
+  columns, frames, headers and footers or exact pagination; a page break is a
+  rule in the flow. Bold, italic, underline, strikethrough, colour, highlight,
+  superscript/subscript, alignment, links, lists, tables with spans and embedded
+  raster images (PNG, JPEG, GIF, WebP or BMP, up to 2 MB each / 16 MB and 200
+  images in all) are shown; vector drawings, charts, OLE objects and external
+  images are not, and a missing or unsupported image is reported as a warning.
+  Only `.odt`, `.odp` and `.odg` are recognised, speaker notes are omitted, and
+  documents are read-only.
+- **OKF pages are rendered read-only from Markdown.** Raw HTML is shown as text
+  rather than rendered, images are inert placeholders and nothing is fetched,
+  and only `http`/`https` links can leave the app. Frontmatter must be a YAML
+  mapping, pages must be UTF-8 `.md`/`.markdown` files, and scanning a bundle
+  stops after 2,000 Markdown files or 16 folders deep, with a page over 4 MB
+  skipped or refused. External links in an OKF bundle are not checked by the
+  trust badge. Single `.md`/`.markdown` files are registered with the Windows
+  shell like every other supported file format, but OKF bundle folders are not
+  added to the folder context menu; open a bundle from the app, by dropping it
+  on the window or by passing its path on the command line.
 - **A delimited file has no types.** Every `.csv`/`.tsv` value is text, so the
   grid left-aligns it and an export writes strings: `000123` stays an
   identifier, but `19.99` does not become a number. UTF-8 and UTF-16 (with or
@@ -1223,7 +1353,8 @@ starts all of it.
   ExcelScry drops all of them and the next open starts from detection and the
   first record, while saving an edit here refreshes the record so they stay. A
   replacement that leaves both size and timestamp identical is not noticed.
-  The shell integration registers the spreadsheet formats, not `.csv`/`.tsv`.
+  The shell integration registers every supported file format, including
+  `.csv`, `.tsv` and `.tab`.
 - **Only delimited text can be edited, and saving rewrites the whole file.**
   Spreadsheet workbooks stay read-only; they have no editor, cell menu or save.
   A delimited file that was truncated while loading or whose characters did

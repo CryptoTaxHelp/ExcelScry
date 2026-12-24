@@ -9,6 +9,72 @@ those entries into a version section and tags the commit that holds it.
 
 ## [Unreleased]
 
+### Added
+
+- **OpenDocument text, presentations and drawings open in a read-only
+  document view.** `.odt`, `.odp` and `.odg` files now join `.ods` in
+  ExcelScry and open as a reading page rather than in the sheet grid.
+  Paragraphs and headings keep the file's bold, italic, underline,
+  strikethrough, colour, highlight and superscript/subscript runs, with named
+  and automatic styles inherited down the package's style chain; links carry
+  only `http`/`https` targets, so an unsafe scheme is shown as plain text.
+  Nested bullet and numbered lists keep their levels and markers, table cells
+  keep repeated rows and columns and their spans, and embedded raster images
+  (PNG, JPEG, GIF, WebP or BMP) travel out of the package as data URLs with
+  the frame's name as their caption. `meta.xml` supplies title, subject,
+  author, description, keywords, creation date and generator, falling back to
+  the first heading for a missing title. Presentations and drawings are split
+  page by page with their slide or page names, an empty page says so, a page
+  break becomes a rule in the flow, and speaker notes are skipped in the
+  backend rather than hidden in the page. A missing, oversized or unsupported
+  image is skipped with a warning, while an external image link is never
+  fetched and quietly left out. The trust badge inspects the package for
+  macros under `Basic/` and `Scripts/`, counts external `http(s)` links in
+  `content.xml`, and marks embedded objects as not checked. Documents are
+  read-only: Export and the cell editor stay unavailable, and `Ctrl+S` says
+  *Documents open read-only.*
+
+- **OKF bundles and single concept files open as a linked reading view.** An
+  OKF bundle folder opens through **Open folder**, a dropped folder or a
+  command-line path, and an individual `.md`/`.markdown` concept opens from
+  **Open file** or a path. A bundle gets a sidebar grouping its reserved
+  `index.md` and `log.md`, its concepts (a non-reserved page with a non-empty
+  `type`) and other Markdown without a type, each showing its type or *no
+  type* and filterable through the sidebar box; the root index's title,
+  description, `okf_version` and license head the bundle and its facts. A page
+  shows its YAML frontmatter as fields, with nested maps and lists
+  pretty-printed as JSON, followed by rendered Markdown: headings,
+  paragraphs, emphasis, strong text, strikethrough, inline code, fenced code
+  blocks, blockquotes, ordered, unordered and task lists, tables with
+  alignment, footnotes, rules and hard breaks. Links between pages are
+  followed in place, **Back** walks the visited history and the sidebar keeps
+  the active page marked; heading anchors scroll within a long page, relative,
+  parent and root-relative links resolve against the bundle (with a fallback
+  to the bundle root for older bundles), targets outside the bundle are
+  refused, and a missing target is marked broken and listed at the top instead
+  of being followed. Raw HTML stays visible as literal text and every image is
+  an inert `[image: alt]` placeholder, so reading a bundle fetches nothing and
+  runs nothing; external links open only for `http`/`https` and an unsafe
+  scheme is inert. A single file opens without the sidebar, and a file without
+  a `type` is labelled and explained rather than counted as a concept. The
+  trust badge reports *No macros* and marks external links as not checked, and
+  `Ctrl+S` says *OKF pages open read-only.* Bundle folders and single concepts
+  are remembered on the welcome screen beside recent workbooks, and the
+  portable build now carries the OpenDocument documents and OKF samples.
+
+- **Right-click menu entries for every supported format can be added and
+  removed in Settings.** The Windows integration dialog's **Add to context
+  menu** now registers the *Scry Excel File* verb, Open-with entry, ProgID and
+  Default Apps candidate for every format ExcelScry opens — `.xlsx`, `.xlsm`,
+  `.xlsb`, `.xls`, `.xla`, `.ods`, `.csv`, `.tsv`, `.tab`, `.odt`, `.odp`,
+  `.odg`, `.md` and `.markdown` — instead of only the spreadsheet formats.
+  **Remove from context menu** takes the per-user entries, file-association
+  candidates and backed-up defaults back out, and when the installer added
+  entries for all users it prompts for administrator approval and removes
+  those too. The NSIS hooks register and unregister the same full list, and
+  the dialog reports right-click menu state separately for this user and all
+  users.
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

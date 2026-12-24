@@ -9,7 +9,7 @@
   <body>
     <!-- Sits above everything so a drop works whether or not a file is open. -->
     <div class="drop-overlay" id="drop-overlay" hidden>
-      <div class="drop-card">Drop a spreadsheet to open it</div>
+      <div class="drop-card">Drop a file or folder to open it</div>
     </div>
 
     <div class="app">
@@ -38,6 +38,14 @@
         </div>
 
         <button id="btn-open" class="btn btn-primary" type="button">Open file</button>
+        <button
+          id="btn-open-folder"
+          class="btn"
+          type="button"
+          title="Open an OKF bundle folder"
+        >
+          Open folder
+        </button>
         <button id="btn-export" class="btn" type="button" disabled>Export to ODS</button>
         <button id="btn-reload" class="btn" type="button" disabled title="Re-read the file from disk">
           Reload
@@ -102,7 +110,7 @@
 
         <div class="toolbar-spacer"></div>
 
-        <div class="cell-readout" id="readout" title="Selected cell">
+        <div class="cell-readout" id="readout" title="Selected cell" hidden>
           <span class="readout-ref" id="readout-ref">—</span>
           <span class="readout-kind" id="readout-kind"></span>
           <span class="readout-value" id="readout-value"></span>
@@ -278,12 +286,22 @@
             </svg>
             <h1>ExcelScry</h1>
             <p class="welcome-sub">
-              Open an Excel workbook, OpenDocument spreadsheet or delimited text
-              file, or drop a file here.
+              Open a spreadsheet, OpenDocument document, OKF concept or bundle, or drop a
+              file or folder here.
             </p>
-            <button id="btn-open-2" class="btn btn-primary btn-lg" type="button">
-              Choose a file
-            </button>
+            <div class="welcome-actions">
+              <button id="btn-open-2" class="btn btn-primary btn-lg" type="button">
+                Choose a file
+              </button>
+              <button
+                id="btn-open-folder-2"
+                class="btn btn-lg"
+                type="button"
+                title="Open an OKF bundle folder"
+              >
+                Choose a folder
+              </button>
+            </div>
             <div class="welcome-recent" id="welcome-recent" hidden>
               <h2>Recent files</h2>
               <ul class="recent-files" id="welcome-recent-list"></ul>
@@ -291,7 +309,9 @@
             <p class="welcome-formats">
               Reads <strong>.xlsx</strong> · <strong>.xlsm</strong> · <strong>.xls</strong> ·
               <strong>.xlsb</strong> · <strong>.ods</strong> · <strong>.csv</strong> ·
-              <strong>.tsv</strong> &nbsp;—&nbsp; exports <strong>.ods</strong>
+              <strong>.tsv</strong> · <strong>.odt</strong> · <strong>.odp</strong> ·
+              <strong>.odg</strong> · <strong>.md</strong> and OKF bundles &nbsp;—&nbsp;
+              exports <strong>.ods</strong>
             </p>
           </div>
         </section>
@@ -345,6 +365,54 @@
             </div>
           </div>
           <div class="tabs" id="tabs"></div>
+        </section>
+
+        <!-- Shown once an OpenDocument text, presentation or drawing is open -->
+        <section class="docview" id="docview" tabindex="-1" hidden>
+          <article class="doc-paper" id="doc-paper"></article>
+        </section>
+
+        <!-- Shown once an OKF bundle folder or single Markdown concept is open -->
+        <section class="okfview" id="okfview" hidden>
+          <aside class="okf-side" id="okf-side" hidden aria-label="OKF bundle pages">
+            <div class="okf-side-head">
+              <span class="okf-side-kind" id="okf-side-kind">OKF bundle</span>
+              <h2 class="okf-side-title" id="okf-side-title"></h2>
+              <p class="okf-side-desc" id="okf-side-desc" hidden></p>
+              <div class="okf-side-facts" id="okf-side-facts"></div>
+              <div class="okf-side-warnings" id="okf-side-warnings" hidden></div>
+            </div>
+            <div class="okf-filter-wrap">
+              <input
+                id="okf-filter"
+                class="okf-filter"
+                type="search"
+                placeholder="Filter pages"
+                aria-label="Filter OKF pages"
+                spellcheck="false"
+                autocomplete="off"
+              />
+            </div>
+            <nav class="okf-nav" id="okf-nav" aria-label="OKF bundle pages"></nav>
+          </aside>
+          <div class="okf-main">
+            <div class="okf-bar">
+              <button
+                id="btn-okf-back"
+                class="btn okf-back"
+                type="button"
+                title="Back to the previous page"
+                hidden
+                disabled
+              >
+                Back
+              </button>
+              <span class="okf-crumb" id="okf-path"></span>
+            </div>
+            <div class="okf-scroll" id="okf-scroll" tabindex="-1">
+              <article class="okf-paper" id="okf-paper"></article>
+            </div>
+          </div>
         </section>
         <!-- The chain around the selected cell: the cells its formula reads
              and the cells that are calculated from it. It floats over the grid
@@ -407,12 +475,10 @@
           <h3 class="section-title">Windows integration</h3>
           <dl class="facts" id="assoc-facts">
             <div><dt>Executable</dt><dd id="fact-exe">—</dd></div>
+            <div><dt>Right-click menu for this user</dt><dd id="fact-menu-user">—</dd></div>
+            <div><dt>Right-click menu for all users</dt><dd id="fact-menu-machine">—</dd></div>
             <div><dt>Registered for this user</dt><dd id="fact-user">—</dd></div>
             <div><dt>Registered for all users</dt><dd id="fact-machine">—</dd></div>
-            <!-- One row per extension ExcelScry registers — .xlsx, .xlsm, .xls
-                 and .ods today — is appended here by renderExtensionFacts(), so
-                 the list follows the registration table rather than a copy of
-                 it in the markup. -->
           </dl>
 
           <p class="hint" id="assoc-note"></p>
@@ -421,18 +487,31 @@
             <button class="btn btn-primary" id="btn-assoc-install" type="button">
               Add to context menu
             </button>
-            <button class="btn" id="btn-assoc-remove" type="button">Remove</button>
+            <button class="btn" id="btn-assoc-remove" type="button">
+              Remove from context menu
+            </button>
             <button class="btn" id="btn-assoc-default" type="button">
               Make ExcelScry the default…
             </button>
           </div>
 
+          <h3 class="section-title format-title">Supported formats</h3>
+          <dl class="facts" id="format-facts">
+            <!-- One row per supported extension — every format in the shell
+                 registration table — is appended here by renderExtensionFacts(),
+                 so the list follows the Rust side rather than a copy of it in
+                 the markup. -->
+          </dl>
+
           <section class="explain">
             <h3>Why "Make default" opens Windows Settings</h3>
             <p>
-              Installing the <strong>Scry Excel File</strong> context-menu entry works directly, and
-              the installer does that for you. Becoming the program that
-              <em>opens</em> .xlsx, .xlsm, .xls and .ods by default is different: since Windows 8 the choice is
+              Adding the <strong>Scry Excel File</strong> right-click entry works directly for every
+              format ExcelScry supports — .xlsx, .xlsm, .xlsb, .xls, .xla, .ods, .csv, .tsv, .tab,
+              .odt, .odp, .odg, .md and .markdown — and the installer does that for you.
+              Removing takes those entries out again, including the all-users entries created by
+              the installer after an administrator prompt. Becoming the program that
+              <em>opens</em> those formats by default is different: since Windows 8 the choice is
               stored in a hash-protected <code>UserChoice</code> key that only Windows itself may
               write. An installer that fakes it is silently ignored, so ExcelScry registers itself
               as a candidate and hands you the one-click confirmation in
@@ -475,12 +554,12 @@
       </div>
     </div>
 
-    <!-- What the open workbook carries besides cells -->
+    <!-- What the open file carries besides its content -->
     <div class="modal" id="trust" hidden>
       <div class="modal-backdrop" data-close="1"></div>
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="trust-title">
         <header class="modal-head">
-          <h2 id="trust-title">What this workbook carries</h2>
+          <h2 id="trust-title">What this file carries</h2>
           <button class="btn btn-icon" id="btn-trust-close" type="button" aria-label="Close">
             <svg viewBox="0 0 24 24" class="icon" aria-hidden="true">
               <path
@@ -499,13 +578,13 @@
             <h3>Why this is worth knowing</h3>
             <p>
               Macros, external links, data connections, embedded objects and ActiveX controls are
-              all things a workbook can use to <em>run code</em> or <em>fetch data</em> when it is
-              opened in Excel or LibreOffice. They are not part of the cell values, so ExcelScry
-              shows the workbook without touching them.
+              all things a file can use to <em>run code</em> or <em>fetch data</em> when it is
+              opened in its usual application. They are not part of the content, so ExcelScry
+              shows the file without touching them.
             </p>
             <p class="explain-dim">
-              This is a description of the file, not a scan for malware. Open a workbook in Excel
-              only if you trust where it came from.
+              This is a description of the file, not a scan for malware. Open a file only if you
+              trust where it came from.
             </p>
           </section>
         </div>

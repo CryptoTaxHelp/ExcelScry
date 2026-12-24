@@ -1,5 +1,6 @@
 //! Windows shell integration: the "Scry Excel File" context-menu verb, the
-//! file associations, and the Default Apps registration.
+//! file associations, and the Default Apps registration for every format the
+//! app supports.
 //!
 //! Two separate things are happening here, and it is worth being precise about
 //! what an installer can and cannot do on modern Windows:
@@ -18,15 +19,18 @@
 //!   that has no `UserChoice` yet, after backing up the previous value so that
 //!   uninstalling is lossless.
 //!
-//! Macro-enabled workbooks (`.xlsm`) are registered alongside the rest and
-//! read as plain data: nothing in ExcelScry executes or extracts the VBA
-//! project, which makes it a safe way to look inside a workbook from an
-//! untrusted source.
+//! The same table covers workbooks (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.xla`),
+//! OpenDocument spreadsheets and documents (`.ods`, `.odt`, `.odp`, `.odg`),
+//! delimited text tables (`.csv`, `.tsv`, `.tab`) and Markdown concepts
+//! (`.md`, `.markdown`). Macro-enabled workbooks are read as plain data: nothing
+//! in ExcelScry executes or extracts the VBA project, which makes it a safe way
+//! to look inside a workbook from an untrusted source.
 //!
-//! OpenDocument spreadsheets (`.ods`) are registered too, and not only because
-//! ExcelScry can write them: an `.ods` is read by the same viewer as an `.xlsx`,
-//! so a spreadsheet from LibreOffice or Google Sheets gets the context menu and
-//! the Default Apps entry that any Excel workbook gets.
+//! The settings dialog can add these entries for the current user without
+//! elevation and remove them again. Removing an all-users installation needs
+//! administrator rights, so the app relaunches itself with the
+//! [`UNREGISTER_MACHINE_ARG`] flag through a UAC prompt to delete the machine
+//! hive's entries as well.
 
 use std::path::Path;
 
@@ -44,10 +48,9 @@ const BACKUP_PATH: &str = "Software\\ExcelScry\\Backup";
 
 /// Extensions that get a ProgID, a context-menu verb and a Default Apps entry.
 ///
-/// `(extension, ProgID, description)`. The app can *open* more formats than
-/// this (`.xlsb`, `.xla`); these are the ones registered with the shell. Add a
-/// row here — and a matching block plus a pair of `!insertmacro` lines in
-/// `windows/hooks.nsh` — to extend it.
+/// `(extension, ProgID, description)`. Every format the app can open is listed
+/// here. Add a row here — and a matching block plus a pair of `!insertmacro`
+/// lines in `windows/hooks.nsh` — to extend it.
 pub const EXTENSIONS: &[(&str, &str, &str)] = &[
     (".xlsx", "ExcelScry.xlsx", "ExcelScry Worksheet"),
     // Macro-enabled workbooks are readable because nothing here executes VBA;
@@ -57,7 +60,9 @@ pub const EXTENSIONS: &[(&str, &str, &str)] = &[
         "ExcelScry.xlsm",
         "ExcelScry Macro-Enabled Workbook",
     ),
+    (".xlsb", "ExcelScry.xlsb", "ExcelScry Binary Workbook"),
     (".xls", "ExcelScry.xls", "ExcelScry 97-2003 Worksheet"),
+    (".xla", "ExcelScry.xla", "ExcelScry 97-2003 Add-In"),
     // OpenDocument spreadsheets are viewable here, not just exportable: an
     // `.ods` from LibreOffice or Google Sheets opens in the same grid.
     (
@@ -65,7 +70,30 @@ pub const EXTENSIONS: &[(&str, &str, &str)] = &[
         "ExcelScry.ods",
         "ExcelScry OpenDocument Spreadsheet",
     ),
+    // Delimited text tables open in the same grid, with editing enabled.
+    (".csv", "ExcelScry.csv", "ExcelScry Comma-Separated Values"),
+    (".tsv", "ExcelScry.tsv", "ExcelScry Tab-Separated Values"),
+    (".tab", "ExcelScry.tab", "ExcelScry Tab-Separated Text"),
+    // OpenDocument text, presentation and drawing files open in the document
+    // reading view.
+    (".odt", "ExcelScry.odt", "ExcelScry OpenDocument Text"),
+    (
+        ".odp",
+        "ExcelScry.odp",
+        "ExcelScry OpenDocument Presentation",
+    ),
+    (".odg", "ExcelScry.odg", "ExcelScry OpenDocument Drawing"),
+    // Markdown concepts open in the OKF reading view.
+    (".md", "ExcelScry.md", "ExcelScry Markdown Concept"),
+    (
+        ".markdown",
+        "ExcelScry.markdown",
+        "ExcelScry Markdown Concept",
+    ),
 ];
+
+/// The flag the elevated helper process receives to remove all-users entries.
+pub const UNREGISTER_MACHINE_ARG: &str = "--unregister-machine";
 
 /// A single registry mutation, kept as data so the contract can be unit-tested
 /// without writing to the real registry.
@@ -135,8 +163,7 @@ pub fn register_ops(exe: &str) -> Vec<RegOp> {
 
         // The context-menu verb. This lives under SystemFileAssociations so it
         // is not tied to whichever ProgID currently owns the extension.
-        let verb_key =
-            format!("Software\\Classes\\SystemFileAssociations\\{ext}\\shell\\{VERB_KEY}");
+        let verb_key = verb_key(ext);
         ops.push(op_set(verb_key.clone(), "", VERB_LABEL));
         ops.push(op_set(verb_key.clone(), "Icon", &icon));
         ops.push(op_set(format!("{verb_key}\\command"), "", &command));
@@ -153,7 +180,7 @@ pub fn register_ops(exe: &str) -> Vec<RegOp> {
     ops.push(op_set(
         CAPABILITIES_PATH,
         "ApplicationDescription",
-        "ExcelScry - view Excel and OpenDocument spreadsheets",
+        "ExcelScry - view workbooks, OpenDocument files, delimited text and OKF concepts",
     ));
     ops.push(op_set(
         "Software\\RegisteredApplications",
@@ -177,9 +204,7 @@ pub fn unregister_ops() -> Vec<RegOp> {
             name: progid.to_string(),
         });
         // Only our own verb is removed; other handlers' verbs are untouched.
-        ops.push(RegOp::DeleteKey {
-            key: format!("Software\\Classes\\SystemFileAssociations\\{ext}\\shell\\{VERB_KEY}"),
-        });
+        ops.push(RegOp::DeleteKey { key: verb_key(ext) });
         ops.push(RegOp::DeleteValue {
             key: format!("{CAPABILITIES_PATH}\\FileAssociations"),
             name: ext.to_string(),
@@ -190,9 +215,14 @@ pub fn unregister_ops() -> Vec<RegOp> {
         key: "Software\\RegisteredApplications".to_string(),
         name: APP_REG_NAME.to_string(),
     });
-    // Removes Capabilities and the Backup subkey together.
+    // Remove only the shell-integration subtrees. `Software\ExcelScry` also
+    // holds the installer's own install path and language, which removing the
+    // context menu must leave alone.
     ops.push(RegOp::DeleteKey {
-        key: "Software\\ExcelScry".to_string(),
+        key: CAPABILITIES_PATH.to_string(),
+    });
+    ops.push(RegOp::DeleteKey {
+        key: BACKUP_PATH.to_string(),
     });
 
     ops
@@ -204,6 +234,11 @@ fn op_set(key: impl Into<String>, name: &str, value: &str) -> RegOp {
         name: name.to_string(),
         value: value.to_string(),
     }
+}
+
+/// The registry key holding ExcelScry's right-click verb for one extension.
+pub(crate) fn verb_key(ext: &str) -> String {
+    format!("Software\\Classes\\SystemFileAssociations\\{ext}\\shell\\{VERB_KEY}")
 }
 
 /// Build the `"exe" "%1"` command string used for the verb and the ProgID.
@@ -233,6 +268,11 @@ pub struct ExtensionStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AssociationStatus {
     pub exe_path: String,
+    /// Every extension's right-click verb exists for the current user.
+    pub context_menu_user: bool,
+    /// Every extension's right-click verb exists machine-wide (the NSIS
+    /// installer ran).
+    pub context_menu_machine: bool,
     /// Every extension's ProgID exists for the current user (portable
     /// self-registration).
     pub user_registered: bool,
@@ -432,19 +472,127 @@ mod imp {
 
     /// Undo [`register_current_user`], restoring any backed-up default.
     pub fn unregister_current_user() -> Result<String, String> {
-        let root = hive(false);
+        unregister_in(false)?;
+        Ok("Removed the ExcelScry context menu and file associations.".to_string())
+    }
+
+    /// Remove the per-user and all-users registrations created by the
+    /// installer, elevating for the machine hive when it still carries any of
+    /// our keys.
+    pub fn unregister_shell_integration() -> Result<String, String> {
+        unregister_current_user()?;
+        if !machine_registration_present() {
+            return Ok("Removed the ExcelScry context menu and file associations.".to_string());
+        }
+        elevate_unregister_machine().map_err(|e| {
+            format!(
+                "Removed the current-user entries, but the all-users entries could not be removed: {e}"
+            )
+        })?;
+        notify_shell();
+        Ok("Removed the ExcelScry context menu and file associations for all users.".to_string())
+    }
+
+    /// The elevated helper's entry point: remove only the machine hive's
+    /// entries. Called from `main` when [`UNREGISTER_MACHINE_ARG`] is passed.
+    pub fn unregister_machine() -> Result<String, String> {
+        unregister_in(true)?;
+        if machine_registration_present() {
+            return Err("The all-users entries could not be removed.".to_string());
+        }
+        Ok("Removed the ExcelScry context menu and file associations for all users.".to_string())
+    }
+
+    fn unregister_in(hklm: bool) -> Result<(), String> {
+        let root = hive(hklm);
         for (ext, _, _) in EXTENSIONS {
             restore_extension_default(&root, ext);
         }
         apply(&root, &unregister_ops())?;
         notify_shell();
-        Ok("Removed the ExcelScry context menu and file associations.".to_string())
+        Ok(())
+    }
+
+    fn elevate_unregister_machine() -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, WaitForSingleObject, INFINITE,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+            value.encode_wide().chain(std::iter::once(0)).collect()
+        }
+
+        let exe = exe_path().ok_or("Cannot determine the ExcelScry executable path.")?;
+        let exe_w = wide(exe.as_os_str());
+        let verb = wide(std::ffi::OsStr::new("runas"));
+        let params = wide(std::ffi::OsStr::new(UNREGISTER_MACHINE_ARG));
+
+        // SAFETY: SHELLEXECUTEINFOW is a plain C struct of pointers and
+        // integers; zero-initialising it is the documented way to start. Every
+        // pointer set below refers to an owned buffer that outlives the call.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = exe_w.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+
+        // SAFETY: `info` is fully initialised for this call and the strings it
+        // points at stay alive until the helper has exited.
+        let started = unsafe { ShellExecuteExW(&mut info) };
+        if started == 0 {
+            let code = unsafe { GetLastError() };
+            return Err(if code == ERROR_CANCELLED {
+                "administrator approval was cancelled.".to_string()
+            } else {
+                format!("Windows could not start the elevated helper (error {code}).")
+            });
+        }
+        if info.hProcess.is_null() {
+            return Err("Windows did not return a handle to the elevated helper.".to_string());
+        }
+        // SAFETY: hProcess is a valid process handle from ShellExecuteExW; it is
+        // waited on, queried once and closed exactly once here.
+        unsafe {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let mut exit_code = 1u32;
+            GetExitCodeProcess(info.hProcess, &mut exit_code);
+            CloseHandle(info.hProcess);
+            if exit_code == 0 {
+                Ok(())
+            } else {
+                Err("the elevated helper could not remove the all-users entries.".to_string())
+            }
+        }
     }
 
     fn progid_registered(hklm: bool, progid: &str) -> bool {
         hive(hklm)
             .open_subkey(format!("Software\\Classes\\{progid}"))
             .is_ok()
+    }
+
+    fn context_menu_registered(hklm: bool, ext: &str) -> bool {
+        let key = verb_key(ext);
+        hive(hklm).open_subkey(format!("{key}\\command")).is_ok()
+    }
+
+    /// Any all-users trace of ExcelScry, including entries left by an older
+    /// installer that registered fewer formats. Installer metadata under
+    /// `Software\ExcelScry` is not a reason to elevate.
+    pub fn machine_registration_present() -> bool {
+        let root = hive(true);
+        EXTENSIONS.iter().any(|(ext, progid, _)| {
+            progid_registered(true, progid) || context_menu_registered(true, ext)
+        }) || root.open_subkey(CAPABILITIES_PATH).is_ok()
+            || root.open_subkey(BACKUP_PATH).is_ok()
     }
 
     /// The ProgID Windows currently uses for an extension, if any.
@@ -491,11 +639,19 @@ mod imp {
 
         let user_registered = extensions.iter().all(|e| e.registered_for_user);
         let machine_registered = extensions.iter().all(|e| e.registered_machine);
+        let context_menu_user = EXTENSIONS
+            .iter()
+            .all(|(ext, _, _)| context_menu_registered(false, ext));
+        let context_menu_machine = EXTENSIONS
+            .iter()
+            .all(|(ext, _, _)| context_menu_registered(true, ext));
 
         AssociationStatus {
             exe_path: exe_path()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            context_menu_user,
+            context_menu_machine,
             user_registered,
             machine_registered,
             extensions,
@@ -528,11 +684,25 @@ mod imp {
         Err("Shell integration is only implemented for Windows.".to_string())
     }
 
+    pub fn unregister_shell_integration() -> Result<String, String> {
+        Err("Shell integration is only implemented for Windows.".to_string())
+    }
+
+    pub fn unregister_machine() -> Result<String, String> {
+        Err("Shell integration is only implemented for Windows.".to_string())
+    }
+
+    pub fn machine_registration_present() -> bool {
+        false
+    }
+
     pub fn status() -> AssociationStatus {
         AssociationStatus {
             exe_path: exe_path()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            context_menu_user: false,
+            context_menu_machine: false,
             user_registered: false,
             machine_registered: false,
             extensions: super::EXTENSIONS
@@ -552,7 +722,7 @@ mod imp {
     }
 }
 
-pub use imp::{register_current_user, status, unregister_current_user};
+pub use imp::{register_current_user, status, unregister_machine, unregister_shell_integration};
 
 #[cfg(test)]
 mod tests {
@@ -643,6 +813,22 @@ mod tests {
                 "OpenWithProgids entry for {ext} is not removed"
             );
         }
+
+        // Our subtrees go, but the installer's install-path/language values
+        // under Software\ExcelScry must survive removing shell integration.
+        for key in [CAPABILITIES_PATH, BACKUP_PATH] {
+            assert!(
+                undo.iter()
+                    .any(|op| matches!(op, RegOp::DeleteKey { key: k } if k == key)),
+                "{key} is not removed by unregister"
+            );
+        }
+        assert!(
+            !undo
+                .iter()
+                .any(|op| matches!(op, RegOp::DeleteKey { key } if key == "Software\\ExcelScry")),
+            "unregister must not delete installer metadata"
+        );
 
         // Everything else register creates must be covered by a delete: either
         // an ancestor key being removed wholesale, or the exact value.
@@ -792,6 +978,59 @@ mod tests {
         assert!(
             EXTENSIONS.iter().any(|(ext, _, _)| *ext == ".ods"),
             "OpenDocument spreadsheets are not in the registration list"
+        );
+    }
+
+    #[test]
+    fn every_supported_format_gets_right_click_and_default_apps_entries() {
+        let ops = register_ops("C:\\Apps\\ExcelScry.exe");
+        let undo = unregister_ops();
+        let supported = [
+            ".xlsx",
+            ".xlsm",
+            ".xlsb",
+            ".xls",
+            ".xla",
+            ".ods",
+            ".csv",
+            ".tsv",
+            ".tab",
+            ".odt",
+            ".odp",
+            ".odg",
+            ".md",
+            ".markdown",
+        ];
+        for ext in supported {
+            assert!(
+                EXTENSIONS.iter().any(|(candidate, _, _)| *candidate == ext),
+                "{ext} is supported by the app but absent from EXTENSIONS"
+            );
+            let verb = verb_key(ext);
+            assert!(
+                ops.iter()
+                    .any(|op| matches!(op, RegOp::SetString { key, name, value }
+                    if key == &verb && name.is_empty() && value == VERB_LABEL)),
+                "{ext} has no right-click menu label"
+            );
+            assert!(
+                ops.iter()
+                    .any(|op| matches!(op, RegOp::SetString { key, name, value }
+                    if *key == format!("{verb}\\command")
+                        && name.is_empty()
+                        && *value == command_for(Path::new("C:\\Apps\\ExcelScry.exe")))),
+                "{ext} has no right-click menu command"
+            );
+            assert!(
+                undo.iter()
+                    .any(|op| matches!(op, RegOp::DeleteKey { key } if *key == verb)),
+                "{ext}'s right-click verb is not removed by unregister"
+            );
+        }
+        assert_eq!(
+            EXTENSIONS.len(),
+            supported.len(),
+            "EXTENSIONS contains a format the app does not open"
         );
     }
 

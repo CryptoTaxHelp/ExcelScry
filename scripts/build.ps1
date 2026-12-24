@@ -48,9 +48,12 @@ New-Item -ItemType Directory -Path "dist/ExcelScry-portable/samples" -Force | Ou
 Copy-Item $bin "dist/ExcelScry-portable/ExcelScry.exe"
 Copy-Item "README.md" "dist/ExcelScry-portable/README.md"
 if (Test-Path "samples") {
-    Copy-Item "samples/*.xlsx" "dist/ExcelScry-portable/samples/" -ErrorAction SilentlyContinue
-    Copy-Item "samples/*.xlsm" "dist/ExcelScry-portable/samples/" -ErrorAction SilentlyContinue
-    Copy-Item "samples/*.ods" "dist/ExcelScry-portable/samples/" -ErrorAction SilentlyContinue
+    foreach ($pattern in @("*.xlsx", "*.xlsm", "*.ods", "*.odt", "*.odp", "*.odg", "*.md")) {
+        Copy-Item "samples/$pattern" "dist/ExcelScry-portable/samples/" -ErrorAction SilentlyContinue
+    }
+    if (Test-Path "samples/OKF-bundle") {
+        Copy-Item "samples/OKF-bundle" "dist/ExcelScry-portable/samples/" -Recurse -Force
+    }
 }
 $setupTarget = "dist/ExcelScry-$version-setup.exe"
 Copy-Item $setup.FullName $setupTarget

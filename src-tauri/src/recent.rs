@@ -3,8 +3,9 @@
 //! The welcome screen is useful only if the file someone worked in yesterday
 //! is one click away. Paths are stored newest first, keyed the way the text
 //! dialect memory keys them, so another spelling of the same file does not
-//! appear twice. An entry whose file is gone is dropped when the list is read:
-//! the list is a shortcut to a file, not a record that it still exists.
+//! appear twice. An entry whose file or bundle folder is gone is dropped when
+//! the list is read: the list is a shortcut to a location, not a record that
+//! it still exists.
 //!
 //! Like the dialect store, this is a convenience. An unreadable store is an
 //! empty list, and failing to write one does not fail an open.
@@ -32,9 +33,14 @@ pub struct RecentFile {
     pub name: String,
 }
 
+/// A remembered location must still be a file or an OKF bundle folder.
+fn is_location(path: &Path) -> bool {
+    path.is_file() || path.is_dir()
+}
+
 /// The files worth offering, newest first.
 ///
-/// Missing files, duplicates and entries with no readable name are left out;
+/// Missing paths, duplicates and entries with no readable name are left out;
 /// the store is rewritten when any of those were there.
 pub fn list(directory: &Path) -> Vec<RecentFile> {
     let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -43,7 +49,7 @@ pub fn list(directory: &Path) -> Vec<RecentFile> {
     let mut seen = HashSet::new();
     store.files.retain(|path| {
         let path = Path::new(path);
-        path.is_file() && seen.insert(key(path))
+        is_location(path) && seen.insert(key(path))
     });
     store.files.truncate(LIMIT);
     if store.files.len() != before {
@@ -61,7 +67,7 @@ pub fn list(directory: &Path) -> Vec<RecentFile> {
 
 /// Put `path` at the front of the list, dropping whatever is no longer there.
 pub fn remember(directory: &Path, path: &Path) {
-    if !path.is_file() {
+    if !is_location(path) {
         return;
     }
     let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -69,7 +75,7 @@ pub fn remember(directory: &Path, path: &Path) {
     let opened = key(path);
     store.files.retain(|existing| {
         let existing = Path::new(existing);
-        existing.is_file() && key(existing) != opened
+        is_location(existing) && key(existing) != opened
     });
     store.files.insert(0, display(path));
     store.files.truncate(LIMIT);
@@ -244,5 +250,21 @@ mod tests {
 
         assert!(list(&dir).is_empty());
         assert!(read(&dir).files.is_empty());
+    }
+
+    #[test]
+    fn a_bundle_folder_is_remembered_like_a_file() {
+        let dir = directory("bundle");
+        let bundle = dir.join("knowledge");
+        std::fs::create_dir_all(&bundle).unwrap();
+
+        remember(&dir, &bundle);
+
+        let listed = list(&dir);
+        assert_eq!(names(&listed), ["knowledge"]);
+        assert_eq!(
+            Path::new(&listed[0].path),
+            std::path::absolute(&bundle).unwrap()
+        );
     }
 }

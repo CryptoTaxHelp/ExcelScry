@@ -797,7 +797,743 @@ function workbookInfo(path) {
   };
 }
 
+// ---- OpenDocument text, presentation and drawing samples -----------------
+
+const DOC_IMAGE =
+  "data:image/png;base64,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";
+
+function mockSpan(text, extra = {}) {
+  return {
+    text,
+    bold: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    color: null,
+    background: null,
+    sup: false,
+    sub: false,
+    link: null,
+    ...extra,
+  };
+}
+
+function mockCell(spans, extra = {}) {
+  return { spans, colspan: 1, rowspan: 1, covered: false, ...extra };
+}
+
+const MOCK_DOC_TRUST = {
+  hazards: [],
+  unchecked: ["embedded objects"],
+  badge: "No macros or links",
+  level: "partial",
+  detail: {
+    macros: false,
+    externalLinks: 0,
+    connections: false,
+    embeddedObjects: null,
+    activex: false,
+  },
+};
+
+const MOCK_OKF_TRUST = {
+  hazards: [],
+  unchecked: ["external links"],
+  badge: "No macros",
+  level: "partial",
+  detail: {
+    macros: false,
+    externalLinks: null,
+    connections: false,
+    embeddedObjects: 0,
+    activex: false,
+  },
+};
+
+function documentInfo(path) {
+  const fileName = String(path).split(/[\\/]/).pop();
+  const lower = String(path).toLowerCase();
+  if (lower.endsWith(".odp")) {
+    return {
+      path,
+      fileName,
+      format: "OpenDocument presentation (odp)",
+      fileSize: 62184,
+      docType: "presentation",
+      title: "Product roadmap",
+      subtitle: null,
+      meta: [
+        { label: "Author", value: "Mira Chen" },
+        { label: "Modified", value: "2026-12-20" },
+      ],
+      pages: [
+        {
+          name: "Overview",
+          blocks: [
+            {
+              type: "heading",
+              level: 1,
+              spans: [mockSpan("Product roadmap")],
+              align: null,
+            },
+            {
+              type: "paragraph",
+              spans: [
+                mockSpan("Everything planned for "),
+                mockSpan("2027", { bold: true, color: "#1f4e79" }),
+                mockSpan(", in one deck."),
+              ],
+              align: "center",
+            },
+            {
+              type: "listItem",
+              level: 1,
+              ordered: false,
+              spans: [mockSpan("Ship the document reader")],
+              align: null,
+            },
+            {
+              type: "listItem",
+              level: 1,
+              ordered: false,
+              spans: [mockSpan("Publish ", {}), mockSpan("OKF bundles", { underline: true })],
+              align: null,
+            },
+            {
+              type: "image",
+              src: DOC_IMAGE,
+              alt: "Roadmap timeline",
+              width: 220,
+              height: 80,
+            },
+          ],
+        },
+        {
+          name: "Milestones",
+          blocks: [
+            {
+              type: "heading",
+              level: 2,
+              spans: [mockSpan("Milestones")],
+              align: null,
+            },
+            {
+              type: "table",
+              rows: [
+                [
+                  mockCell([mockSpan("Quarter")]),
+                  mockCell([mockSpan("Theme")]),
+                  mockCell([mockSpan("Status")]),
+                ],
+                [
+                  mockCell([mockSpan("Q1")]),
+                  mockCell([mockSpan("Readers")]),
+                  mockCell([mockSpan("Planned", { italic: true })]),
+                ],
+                [
+                  mockCell([mockSpan("Q2")]),
+                  mockCell([mockSpan("Editing")]),
+                  mockCell([mockSpan("TBD")]),
+                ],
+              ],
+            },
+            { type: "rule" },
+          ],
+        },
+        { name: "Appendix", blocks: [] },
+      ],
+      truncated: false,
+      blockCount: 9,
+      warnings: [],
+      trust: MOCK_DOC_TRUST,
+    };
+  }
+  if (lower.endsWith(".odg")) {
+    return {
+      path,
+      fileName,
+      format: "OpenDocument drawing (odg)",
+      fileSize: 18240,
+      docType: "drawing",
+      title: "Architecture sketch",
+      subtitle: "Reader pipeline",
+      meta: [{ label: "Author", value: "h3rb" }],
+      pages: [
+        {
+          name: "Canvas",
+          blocks: [
+            {
+              type: "paragraph",
+              spans: [
+                mockSpan("Sources enter at the left and leave as "),
+                mockSpan("safe JSON", { bold: true, background: "#fff2cc" }),
+                mockSpan("."),
+              ],
+              align: null,
+            },
+            {
+              type: "image",
+              src: DOC_IMAGE,
+              alt: "Pipeline diagram",
+              width: 240,
+              height: 87,
+            },
+            { type: "rule" },
+          ],
+        },
+        {
+          name: "Legend",
+          blocks: [
+            {
+              type: "image",
+              src: "https://example.invalid/legend.png",
+              alt: "External legend",
+              width: 120,
+              height: 60,
+            },
+            {
+              type: "paragraph",
+              spans: [mockSpan("External images are never loaded.")],
+              align: null,
+            },
+          ],
+        },
+      ],
+      truncated: false,
+      blockCount: 5,
+      warnings: ["One drawing shape is not supported."],
+      trust: MOCK_DOC_TRUST,
+    };
+  }
+  return {
+    path,
+    fileName,
+    format: "OpenDocument text (odt)",
+    fileSize: 48211,
+    docType: "text",
+    title: "Quarterly review",
+    subtitle: "Northwind Analytics · Q4 2026",
+    meta: [
+      { label: "Author", value: "Mira Chen" },
+      { label: "Keywords", value: "review, revenue, plans" },
+      { label: "Modified", value: "2026-12-18" },
+      { label: "Generator", value: "ExcelScry sample" },
+    ],
+    pages: [
+      {
+        name: null,
+        blocks: [
+          {
+            type: "heading",
+            level: 1,
+            spans: [mockSpan("Quarterly review")],
+            align: null,
+          },
+          {
+            type: "paragraph",
+            spans: [
+              mockSpan("Revenue grew "),
+              mockSpan("18%", { bold: true, color: "#1f4e79" }),
+              mockSpan(" while "),
+              mockSpan("costs held flat", { italic: true }),
+              mockSpan(". Read the "),
+              mockSpan("full report", { link: "https://example.com/report" }),
+              mockSpan(", check the "),
+              mockSpan("script link", { link: "javascript:alert(1)" }),
+              mockSpan(", and ask "),
+              mockSpan("x", { sup: true }),
+              mockSpan("2", { sub: true }),
+              mockSpan("."),
+            ],
+            align: null,
+          },
+          {
+            type: "heading",
+            level: 2,
+            spans: [mockSpan("Highlights")],
+            align: null,
+          },
+          {
+            type: "listItem",
+            level: 1,
+            ordered: false,
+            spans: [
+              mockSpan("Two new regions opened"),
+              mockSpan(" (North and South)", { underline: true }),
+            ],
+            align: null,
+          },
+          {
+            type: "listItem",
+            level: 2,
+            ordered: false,
+            spans: [
+              mockSpan("", {}),
+              mockSpan("Old target", { strike: true }),
+              mockSpan(" replaced by the new plan"),
+            ],
+            align: null,
+          },
+          {
+            type: "listItem",
+            level: 1,
+            ordered: true,
+            spans: [mockSpan("Ship the desktop reader")],
+            align: null,
+          },
+          {
+            type: "listItem",
+            level: 1,
+            ordered: true,
+            spans: [mockSpan("Publish release notes")],
+            align: null,
+          },
+          {
+            type: "table",
+            rows: [
+              [
+                mockCell([mockSpan("Sales by region", { bold: true })], { colspan: 3 }),
+                mockCell([], { covered: true }),
+                mockCell([], { covered: true }),
+              ],
+              [
+                mockCell([mockSpan("Region", { bold: true })]),
+                mockCell([mockSpan("Revenue", { bold: true })]),
+                mockCell([mockSpan("Change", { bold: true })]),
+              ],
+              [
+                mockCell([mockSpan("North")], { rowspan: 2 }),
+                mockCell([mockSpan("$120,000")]),
+                mockCell([mockSpan("+18%", { color: "#166534" })]),
+              ],
+              [
+                mockCell([], { covered: true }),
+                mockCell([mockSpan("$98,400")]),
+                mockCell([mockSpan("+11%", { color: "#166534" })]),
+              ],
+            ],
+          },
+          {
+            type: "image",
+            src: DOC_IMAGE,
+            alt: "Quarterly growth",
+            width: 220,
+            height: 80,
+          },
+          { type: "rule" },
+          {
+            type: "paragraph",
+            spans: [
+              mockSpan("Line one", { bold: true }),
+              mockSpan("\nLine two with a tab:\tindented"),
+            ],
+            align: "left",
+          },
+        ],
+      },
+    ],
+    truncated: false,
+    blockCount: 12,
+    warnings: [],
+    trust: MOCK_DOC_TRUST,
+  };
+}
+
+// ---- OKF concepts and bundles ---------------------------------------------
+
+const mockMdText = (text) => ({ type: "text", text });
+const mockMdCode = (text) => ({ type: "code", text });
+const mockMdStrong = (...children) => ({ type: "strong", children });
+const mockMdEm = (...children) => ({ type: "emphasis", children });
+const mockMdStrike = (...children) => ({ type: "strikethrough", children });
+const mockMdLink = (label, destination, target = null, broken = false, title = null) => ({
+  type: "link",
+  destination,
+  title,
+  children: Array.isArray(label) ? label : [mockMdText(label)],
+  target,
+  broken,
+});
+const mockMdPara = (...children) => ({ type: "paragraph", children });
+const mockMdHeading = (level, ...children) => ({ type: "heading", level, children });
+const mockMdList = (ordered, start, items) => ({ type: "list", ordered, start, items });
+
+const MOCK_OKF_INDEX = {
+  id: "index",
+  path: "index.md",
+  title: "Field handbook",
+  kind: "index",
+  conceptType: null,
+  hasFrontmatter: true,
+  missingType: false,
+  frontmatter: [
+    { key: "title", value: "Field handbook" },
+    { key: "description", value: "How the team records what it knows." },
+    { key: "okf_version", value: "0.3" },
+    { key: "license", value: "CC-BY-4.0" },
+  ],
+  brokenLinks: ["concepts/gamma.md"],
+  truncated: false,
+  warnings: [],
+  body: [
+    mockMdPara(
+      mockMdText("Welcome to the "),
+      mockMdStrong(mockMdText("field handbook")),
+      mockMdText(", a bundle of interlinked concepts.")
+    ),
+    mockMdPara(
+      mockMdText("Start with "),
+      mockMdLink("Alpha concept", "concepts/alpha.md", "concepts/alpha"),
+      mockMdText(", then "),
+      mockMdLink("Beta concept", "concepts/beta.md", "concepts/beta"),
+      mockMdText(". A "),
+      mockMdLink("missing concept", "concepts/gamma.md", null, true),
+      mockMdText(" is not in this bundle. Read the "),
+      mockMdLink("public spec", "https://example.com/okf", null, false, "OKF spec"),
+      mockMdText(", an "),
+      mockMdLink("inert script", "javascript:alert(1)"),
+      mockMdText(" link, or "),
+      mockMdLink("jump to the checklist", "#checklist"),
+      mockMdText(".")
+    ),
+    mockMdHeading(2, mockMdText("Concepts at a glance")),
+    mockMdList(false, null, [
+      [
+        mockMdPara(
+          mockMdEm(mockMdText("Notes")),
+          mockMdText(": "),
+          mockMdLink("Alpha concept", "concepts/alpha.md", "concepts/alpha")
+        ),
+      ],
+      [
+        mockMdPara(mockMdEm(mockMdText("Procedures")), mockMdText(": ")),
+        mockMdList(false, null, [
+          [mockMdPara(mockMdLink("Beta concept", "concepts/beta.md", "concepts/beta"))],
+        ]),
+      ],
+    ]),
+    mockMdList(true, 3, [
+      [mockMdPara(mockMdText("Read the index"))],
+      [mockMdPara(mockMdText("Follow the links"))],
+    ]),
+    {
+      type: "table",
+      alignments: ["left", "center", "right"],
+      head: [
+        [mockMdText("Concept")],
+        [mockMdText("Type")],
+        [mockMdText("Links")],
+      ],
+      rows: [
+        [
+          [mockMdLink("Alpha", "concepts/alpha.md", "concepts/alpha")],
+          [mockMdCode("note")],
+          [mockMdText("2")],
+        ],
+        [
+          [mockMdLink("Beta", "concepts/beta.md", "concepts/beta")],
+          [mockMdCode("procedure")],
+          [mockMdText("1")],
+        ],
+      ],
+    },
+    {
+      type: "codeBlock",
+      language: "yaml",
+      text: "type: note\ntitle: Example\n",
+    },
+    {
+      type: "blockQuote",
+      children: [
+        mockMdPara(mockMdText("A bundle is just a folder of Markdown files.")),
+      ],
+    },
+    mockMdPara(
+      mockMdText("An image destination stays inert: "),
+      { type: "image", destination: "assets/diagram.png", title: null, alt: "diagram" },
+      mockMdText(" and inline "),
+      { type: "html", text: "<b>html</b>" },
+      mockMdText(" is shown as text.")
+    ),
+    mockMdPara(
+      mockMdText("Footnote"),
+      { type: "footnoteRef", label: "1" },
+      mockMdText(" and a task "),
+      { type: "taskMarker", checked: true },
+      mockMdText(" done.")
+    ),
+    { type: "rule" },
+    {
+      type: "htmlBlock",
+      text: "<div>\n  This HTML block is shown literally.\n</div>",
+    },
+    mockMdHeading(2, mockMdText("Checklist")),
+    mockMdList(false, null, [
+      [
+        mockMdPara(
+          { type: "taskMarker", checked: true },
+          mockMdText(" Read the index")
+        ),
+      ],
+      [
+        mockMdPara(
+          { type: "taskMarker", checked: false },
+          mockMdText(" Write a concept")
+        ),
+      ],
+    ]),
+    mockMdPara(
+      mockMdText("Soft"),
+      { type: "softBreak" },
+      mockMdText("break and hard"),
+      { type: "hardBreak" },
+      mockMdText("break, plus "),
+      mockMdStrike(mockMdText("struck text")),
+      mockMdText(".")
+    ),
+    {
+      type: "footnoteDefinition",
+      label: "1",
+      children: [mockMdPara(mockMdText("Concept files use YAML frontmatter."))],
+    },
+  ],
+};
+
+const MOCK_OKF_LOG = {
+  id: "log",
+  path: "log.md",
+  title: "Change log",
+  kind: "log",
+  conceptType: null,
+  hasFrontmatter: false,
+  missingType: false,
+  frontmatter: [],
+  brokenLinks: [],
+  truncated: false,
+  warnings: [],
+  body: [
+    mockMdHeading(2, mockMdText("Change log")),
+    mockMdList(false, null, [
+      [mockMdPara(mockMdText("2026-12-01: bundle created"))],
+      [mockMdPara(mockMdText("2026-12-10: added "), mockMdLink("Alpha concept", "concepts/alpha.md", "concepts/alpha"))],
+    ]),
+  ],
+};
+
+const MOCK_OKF_ALPHA = {
+  id: "concepts/alpha",
+  path: "concepts/alpha.md",
+  title: "Alpha concept",
+  kind: "concept",
+  conceptType: "note",
+  hasFrontmatter: true,
+  missingType: false,
+  frontmatter: [
+    { key: "type", value: "note" },
+    { key: "title", value: "Alpha concept" },
+    { key: "description", value: "The first idea in the handbook." },
+    { key: "tags", value: ["intro", "basics"] },
+    { key: "status", value: "active" },
+    { key: "draft", value: false },
+    { key: "weight", value: 3 },
+    {
+      key: "owner",
+      value: { name: "Mira Chen", team: "Analytics", roles: ["editor", "reviewer"] },
+    },
+  ],
+  brokenLinks: [],
+  truncated: false,
+  warnings: [],
+  body: [
+    mockMdPara(
+      mockMdText("Back to the "),
+      mockMdLink("index", "../index.md", "index"),
+      mockMdText(" or on to "),
+      mockMdLink("Beta concept", "beta.md", "concepts/beta"),
+      mockMdText(".")
+    ),
+    mockMdHeading(2, mockMdText("Working notes")),
+    mockMdPara(
+      mockMdText("Use "),
+      mockMdCode("type: note"),
+      mockMdText(" for a short observation, with "),
+      mockMdEm(mockMdText("emphasis")),
+      mockMdText(" and "),
+      mockMdStrong(mockMdText("strong")),
+      mockMdText(" text.")
+    ),
+  ],
+};
+
+const MOCK_OKF_BETA = {
+  id: "concepts/beta",
+  path: "concepts/beta.md",
+  title: "Beta concept",
+  kind: "concept",
+  conceptType: "procedure",
+  hasFrontmatter: true,
+  missingType: false,
+  frontmatter: [
+    { key: "type", value: "procedure" },
+    { key: "title", value: "Beta concept" },
+    { key: "description", value: "Steps for running the weekly review." },
+    { key: "tags", value: ["howto", "weekly"] },
+  ],
+  brokenLinks: [],
+  truncated: false,
+  warnings: [],
+  body: [
+    mockMdHeading(2, mockMdText("Steps")),
+    mockMdList(true, null, [
+      [mockMdPara(mockMdText("Open the "), mockMdLink("Alpha concept", "alpha.md", "concepts/alpha"))],
+      [mockMdPara(mockMdText("Compare against last week"))],
+      [mockMdPara(mockMdText("Record the outcome"))],
+    ]),
+    {
+      type: "blockQuote",
+      children: [mockMdPara(mockMdText("Keep the steps short."))],
+    },
+  ],
+};
+
+const MOCK_OKF_LOOSE = {
+  id: "notes/loose",
+  path: "notes/loose.md",
+  title: "Loose note",
+  kind: "other",
+  conceptType: null,
+  hasFrontmatter: true,
+  missingType: true,
+  frontmatter: [{ key: "title", value: "Loose note" }],
+  brokenLinks: [],
+  truncated: false,
+  warnings: ["This file has no required `type` field, so it is not an OKF concept."],
+  body: [mockMdPara(mockMdText("A Markdown file without a type is listed, but not a concept."))],
+};
+
+const MOCK_OKF_PAGES = {
+  index: MOCK_OKF_INDEX,
+  log: MOCK_OKF_LOG,
+  "concepts/alpha": MOCK_OKF_ALPHA,
+  "concepts/beta": MOCK_OKF_BETA,
+  "notes/loose": MOCK_OKF_LOOSE,
+};
+
+function mockOkfSummary(page) {
+  return {
+    id: page.id,
+    path: page.path,
+    title: page.title,
+    kind: page.kind,
+    conceptType: page.conceptType,
+    description: (page.frontmatter.find((field) => field.key === "description") || {}).value || null,
+    tags:
+      (page.frontmatter.find((field) => field.key === "tags") || {}).value || [],
+    missingType: page.missingType,
+  };
+}
+
+function mockOkfClone(page) {
+  return JSON.parse(JSON.stringify(page));
+}
+
+const MOCK_OKF_SINGLE = {
+  id: "Standalone-note",
+  path: "Standalone-note.md",
+  title: "Standalone note",
+  kind: "concept",
+  conceptType: "note",
+  hasFrontmatter: true,
+  missingType: false,
+  frontmatter: [
+    { key: "type", value: "note" },
+    { key: "title", value: "Standalone note" },
+    { key: "tags", value: ["single"] },
+    { key: "related", value: [{ label: "Alpha", href: "alpha.md" }] },
+  ],
+  brokenLinks: ["missing.md"],
+  truncated: false,
+  warnings: [],
+  body: [
+    mockMdPara(
+      mockMdText("This single Markdown file opens without a bundle. It links to "),
+      mockMdLink("a missing page", "missing.md", null, true),
+      mockMdText(" and to "),
+      mockMdLink("the OKF site", "https://example.com/okf"),
+      mockMdText(".")
+    ),
+    mockMdHeading(2, mockMdText("Local notes")),
+    mockMdPara(mockMdText("Only external links leave the app.")),
+  ],
+};
+
+let MOCK_OKF = null;
+
+function okfInfoFor(path) {
+  const lower = String(path).toLowerCase();
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+    const page = mockOkfClone(MOCK_OKF_SINGLE);
+    MOCK_OKF = { single: true, pages: { "Standalone-note": page } };
+    return {
+      path,
+      name: "Standalone-note",
+      fileName: String(path).split(/[\\/]/).pop(),
+      format: "OKF concept (md)",
+      fileSize: 1240,
+      isBundle: false,
+      title: page.title,
+      description: null,
+      okfVersion: null,
+      license: null,
+      concepts: 1,
+      pages: [mockOkfSummary(page)],
+      active: mockOkfClone(page),
+      warnings: [],
+      trust: MOCK_OKF_TRUST,
+    };
+  }
+  MOCK_OKF = { single: false, pages: MOCK_OKF_PAGES };
+  const pages = Object.values(MOCK_OKF_PAGES);
+  return {
+    path,
+    name: String(path).split(/[\\/]/).pop(),
+    fileName: String(path).split(/[\\/]/).pop(),
+    format: "OKF bundle",
+    fileSize: 8420,
+    isBundle: true,
+    title: "Field handbook",
+    description: "How the team records what it knows.",
+    okfVersion: "0.3",
+    license: "CC-BY-4.0",
+    concepts: pages.filter((page) => page.kind === "concept").length,
+    pages: pages.map(mockOkfSummary),
+    active: mockOkfClone(MOCK_OKF_INDEX),
+    warnings: [],
+    trust: MOCK_OKF_TRUST,
+  };
+}
+
 const UPDATE_AVAILABLE = true;
+
+function openWorkbookMock({ path, delimiter, encoding, dialectExplicit }) {
+  const name = String(path).toLowerCase();
+  if (!name.endsWith(".csv") && !name.endsWith(".tsv")) return workbookInfo(path);
+  const remembered = REMEMBERED.get(path) || {};
+  const explicit = Boolean(dialectExplicit);
+  // A choice in the bar is complete on its own: Auto means auto now, not the
+  // remembered value again. Anything filled in from the store is listed as
+  // chosen, so the bar's selects show it.
+  const effectiveDelimiter = explicit ? delimiter || "" : delimiter || remembered.delimiter || "";
+  const effectiveEncoding = explicit ? encoding || "" : encoding || remembered.encoding || "";
+  // The header row is chosen separately, so changing the dialect keeps it.
+  OPEN_PATH = path;
+  if (explicit) {
+    const entry = { ...remembered, delimiter: delimiter || "", encoding: encoding || "" };
+    if (!entry.delimiter && !entry.encoding && !("headerRow" in entry)) REMEMBERED.delete(path);
+    else REMEMBERED.set(path, entry);
+  }
+  return textWorkbook(path, effectiveDelimiter, effectiveEncoding);
+}
 
 const HANDLERS = {
   initial_file: () => null,
@@ -818,26 +1554,41 @@ const HANDLERS = {
           ? "/mock/legacy-export.csv"
           : location.hash === "#csv"
             ? "/mock/ExcelScry-sample.csv"
-            : "/mock/ExcelScry-sample.xlsx",
-  open_workbook: ({ path, delimiter, encoding, dialectExplicit }) => {
-    rememberRecent(path);
-    const name = String(path).toLowerCase();
-    if (!name.endsWith(".csv") && !name.endsWith(".tsv")) return workbookInfo(path);
-    const remembered = REMEMBERED.get(path) || {};
-    const explicit = Boolean(dialectExplicit);
-    // A choice in the bar is complete on its own: Auto means auto now, not the
-    // remembered value again. Anything filled in from the store is listed as
-    // chosen, so the bar's selects show it.
-    const effectiveDelimiter = explicit ? delimiter || "" : delimiter || remembered.delimiter || "";
-    const effectiveEncoding = explicit ? encoding || "" : encoding || remembered.encoding || "";
-    // The header row is chosen separately, so changing the dialect keeps it.
-    OPEN_PATH = path;
-    if (explicit) {
-      const entry = { ...remembered, delimiter: delimiter || "", encoding: encoding || "" };
-      if (!entry.delimiter && !entry.encoding && !("headerRow" in entry)) REMEMBERED.delete(path);
-      else REMEMBERED.set(path, entry);
+            : location.hash === "#odt"
+              ? "/mock/Quarterly-review.odt"
+              : location.hash === "#odp"
+                ? "/mock/Roadmap.odp"
+                : location.hash === "#odg"
+                  ? "/mock/Diagram.odg"
+                  : location.hash === "#okf-single"
+                    ? "/mock/Standalone-note.md"
+                    : "/mock/ExcelScry-sample.xlsx",
+  pick_folder: () => "/mock/OKF-bundle",
+  open_file: ({ path, delimiter, encoding, dialectExplicit }) => {
+    const target = String(path || "");
+    rememberRecent(target);
+    const lower = target.toLowerCase();
+    if (lower.endsWith(".odt") || lower.endsWith(".odp") || lower.endsWith(".odg")) {
+      return { kind: "document", info: documentInfo(target) };
     }
-    return textWorkbook(path, effectiveDelimiter, effectiveEncoding);
+    if (lower.endsWith(".md") || lower.endsWith(".markdown") || !/\.[^\\/]+$/.test(lower)) {
+      return { kind: "okf", info: okfInfoFor(target) };
+    }
+    return {
+      kind: "workbook",
+      info: openWorkbookMock({ path: target, delimiter, encoding, dialectExplicit }),
+    };
+  },
+  okf_page: ({ pageId }) => {
+    if (!MOCK_OKF) throw new Error("No OKF bundle is open.");
+    const key = pageId || (MOCK_OKF.single ? "Standalone-note" : "index");
+    const page = MOCK_OKF.pages[key];
+    if (!page) throw new Error("That page is not part of the open OKF bundle.");
+    return mockOkfClone(page);
+  },
+  open_workbook: (args = {}) => {
+    rememberRecent(args.path);
+    return openWorkbookMock(args);
   },
   remember_header: ({ row }) => {
     mockRememberHeader(OPEN_PATH, row === undefined ? null : row);
@@ -1035,12 +1786,14 @@ const HANDLERS = {
     warnings: [],
   }),
   association_status: () => ({
-    exePath: "C:\\Program Files\\ExcelScry\\ExcelScry.exe",
+    exePath: "C:\Program Files\ExcelScry\ExcelScry.exe",
+    contextMenuUser: false,
+    contextMenuMachine: true,
     userRegistered: false,
     machineRegistered: true,
-    // One entry per extension the app registers, in registration order. The
-    // dialog renders whatever is here, so a format added to the Rust side
-    // needs no change on the front end.
+    // One entry per supported extension, in registration order. The dialog
+    // renders whatever is here, so a format added to the Rust side needs no
+    // change on the front end.
     extensions: [
       {
         ext: ".xlsx",
@@ -1059,6 +1812,14 @@ const HANDLERS = {
         registeredMachine: true,
       },
       {
+        ext: ".xlsb",
+        progid: "ExcelScry.xlsb",
+        currentHandler: "Excel.SheetBinaryMacroEnabled.12",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
         ext: ".xls",
         progid: "ExcelScry.xls",
         currentHandler: "ExcelScry.xls",
@@ -1067,9 +1828,81 @@ const HANDLERS = {
         registeredMachine: true,
       },
       {
+        ext: ".xla",
+        progid: "ExcelScry.xla",
+        currentHandler: "Excel.Addin",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
         ext: ".ods",
         progid: "ExcelScry.ods",
         currentHandler: "OpenDocument.Spreadsheet.1",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".csv",
+        progid: "ExcelScry.csv",
+        currentHandler: "Excel.CSV",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".tsv",
+        progid: "ExcelScry.tsv",
+        currentHandler: null,
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".tab",
+        progid: "ExcelScry.tab",
+        currentHandler: null,
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".odt",
+        progid: "ExcelScry.odt",
+        currentHandler: "Writer.Document.1",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".odp",
+        progid: "ExcelScry.odp",
+        currentHandler: "Impress.Presentation.1",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".odg",
+        progid: "ExcelScry.odg",
+        currentHandler: "Draw.Document.1",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".md",
+        progid: "ExcelScry.md",
+        currentHandler: "txtfile",
+        isDefault: false,
+        registeredForUser: false,
+        registeredMachine: true,
+      },
+      {
+        ext: ".markdown",
+        progid: "ExcelScry.markdown",
+        currentHandler: "txtfile",
         isDefault: false,
         registeredForUser: false,
         registeredMachine: true,
@@ -1116,7 +1949,7 @@ const HANDLERS = {
     return null;
   },
   install_associations: () => "Registered for the current user.",
-  remove_associations: () => "Removed the ExcelScry context menu and file associations.",
+  remove_associations: () => "Removed the ExcelScry context menu and file associations for all users.",
   open_default_apps_settings: () => null,
   reveal_in_explorer: () => null,
 };

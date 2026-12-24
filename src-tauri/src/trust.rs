@@ -50,6 +50,8 @@ const ODF_MACRO_DIRS: [&str; 2] = ["Basic/", "Scripts/"];
 const ODF_TABLE_SOURCE: &[u8] = b"<table:table-source";
 /// ODF's equivalent of an external data connection.
 const ODF_DATABASE_RANGE: &[u8] = b"<table:database-range";
+/// Hyperlinks in a text, presentation or drawing document that leave the file.
+const ODF_EXTERNAL_HREFS: [&[u8]; 2] = [b"href=\"http", b"href='http"];
 
 /// What a package contains, one field per signal.
 ///
@@ -282,6 +284,39 @@ fn odf<R: Read + Seek>(mut zip: ZipArchive<R>) -> Trust {
         // objects from directory names.
         embedded_objects: None,
         activex: None,
+    }
+}
+
+/// Inspect an OpenDocument text, presentation or drawing package.
+///
+/// Those documents have no cell table, so the spreadsheet signals do not
+/// apply. Macros are still identified by their package directories, and
+/// hyperlinks that point at an `http` URL are counted; a document has no
+/// external data connections or ActiveX controls, and embedded objects are
+/// left unchecked rather than guessed at.
+pub fn inspect_odf_document(path: &Path) -> Trust {
+    let Some(mut zip) = open_zip(path) else {
+        return Trust::unknown();
+    };
+    let names: Vec<String> = zip.file_names().map(str::to_owned).collect();
+    let macros = Some(
+        names
+            .iter()
+            .any(|n| ODF_MACRO_DIRS.iter().any(|dir| n.starts_with(dir))),
+    );
+    let external_links = match zip.by_name("content.xml") {
+        Ok(file) => match count_all(file, &ODF_EXTERNAL_HREFS) {
+            Ok(counts) => Some(counts.iter().sum()),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    };
+    Trust {
+        macros,
+        external_links,
+        connections: Some(false),
+        embedded_objects: None,
+        activex: Some(false),
     }
 }
 
