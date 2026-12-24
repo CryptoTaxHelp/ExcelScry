@@ -1,6 +1,6 @@
 [package]
 name = "ExcelScry"
-version = "0.7.0"
+version = "0.8.0"
 description = "ExcelScry - a fast Excel and OpenDocument spreadsheet viewer"
 authors = ["ExcelScry"]
 edition = "2021"
